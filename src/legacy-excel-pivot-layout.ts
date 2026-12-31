@@ -11,7 +11,7 @@ import { PivotFormula } from './legacy-excel-pivot-formula.js';
 import { byValue, labelPasses, quickSort, valuePasses } from './legacy-excel-pivot-filters.js';
 import { sortFunction, sortValue } from './legacy-excel-pivot-rules.js';
 import { readNewer, type NewerView, type PivotFilter } from './legacy-excel-pivot-newer.js';
-import { mergeRuns, middles, newerCells, newerHead, type PivotLook } from './legacy-excel-pivot-newer-cells.js';
+import { captionColumns, mergeRuns, middles, newerCells, newerHead, type PivotLook } from './legacy-excel-pivot-newer-cells.js';
 import { amount, compareItems, dateParts, isDate, itemKey, type PivotItem } from './legacy-excel-pivot-items.js';
 import {
 	ALL_ITEMS,
@@ -944,7 +944,7 @@ export class PivotLayout {
 		view.firstDataCol = view.col + labels;
 		view.lastRow = view.firstData + (high || rows[0] !== VALUES ? high : 1) - 1;
 		// The captions of the columns may need more room than their items.
-		const captions = this.#newer && columns.some((field) => field !== VALUES) && (!this.#newer.compact || columns.indexOf(VALUES) > 0) ? columns.length : 1;
+		const captions = this.#newer ? captionColumns(view, this.#newer) : 1;
 		view.lastCol = view.firstDataCol + Math.max(captions, wide) - 1;
 		if (view.lastRow > 65535 || view.lastCol > 255) refuse('pivot-table-too-large');
 		if (this.#newer) return [...this.#pageCells(), ...this.#newerCells(this.#newer)];

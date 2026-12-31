@@ -48,6 +48,8 @@ export interface XlsChartEffects {
 	material?: string;
 	/** Name of the lights in DrawingML, such as `threePt`. */
 	light?: string;
+	/** Degrees by which the lights are turned clockwise; left out when they are not. */
+	lightTurn?: number;
 }
 export interface XlsChartTextEffects {
 	shadow?: XlsChartShadow;
@@ -215,6 +217,15 @@ const bevelOf = (owner: XmlElement | undefined, name: string): XlsChartBevel | u
 export function readEffects(list: readonly ChartNode[] | undefined, theme: readonly string[] = DEFAULT_THEME, context = 0): XlsChartEffects | undefined {
 	return effectsOf(shapeXml(list, context), theme);
 }
+/** Where lights come from, as degrees from the top. */
+const SIDES: Readonly<Record<string, number>> = { t: 0, tr: 45, r: 90, br: 135, b: 180, bl: 225, l: 270, tl: 315 };
+/** Degrees by which lights are turned clockwise. An angle of their own counts instead of a side. */
+function turnOf(rig: XmlElement): number {
+	const own = child(rig, 'a:rot');
+	const side = attribute(rig, 'dir') ?? 't';
+	const turn = own ? number(own, 'rev', 0) / 60000 : Object.hasOwn(SIDES, side) ? SIDES[side]! : 0;
+	return Number.isFinite(turn) ? ((turn % 360) + 360) % 360 : 0;
+}
 /** Effects among the properties of a shape in DrawingML. */
 export function effectsOf(xml: XmlElement | undefined, theme: readonly string[] = DEFAULT_THEME): XlsChartEffects | undefined {
 	if (!xml) return undefined;
@@ -227,6 +238,7 @@ export function effectsOf(xml: XmlElement | undefined, theme: readonly string[] 
 	const material = solid && (attribute(solid, 'prstMaterial') ?? 'warmMatte');
 	const rig = child(child(xml, 'a:scene3d'), 'a:lightRig');
 	const light = rig && attribute(rig, 'rig');
+	const lightTurn = rig ? turnOf(rig) : 0;
 	const out: XlsChartEffects = {
 		...(shadow ? { shadow } : {}),
 		...(glow ? { glow } : {}),
@@ -235,6 +247,7 @@ export function effectsOf(xml: XmlElement | undefined, theme: readonly string[] 
 		...(bottomBevel ? { bottomBevel } : {}),
 		...(material ? { material } : {}),
 		...(light ? { light } : {}),
+		...(lightTurn ? { lightTurn } : {}),
 	};
 	return Object.keys(out).length ? out : undefined;
 }

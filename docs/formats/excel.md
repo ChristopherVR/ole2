@@ -785,11 +785,32 @@ Name everything that the field list of Excel should offer, also what the table d
 - `kind: 'set'` is a named set. `of` names its hierarchy; without it the set lists combinations and needs `levels`. Its members go into `at` under the name of the set. A set cannot filter the table from above.
 - `kind: 'kpi'` is a key indicator. Its goal, status and trend are measures, which `indicator` names and which go into `values`. The indicator itself has no place in a table.
 - Several hierarchies of one dimension can stand in one table.
-- Properties of members go into the members of the cells: `{ name, caption, properties: { Mayor: 'Ada' } }`. Excel shows them in tips. A table that shows them as columns of its own is refused.
+- Properties of members go into the members of the cells: `{ name, caption, properties: { Mayor: 'Ada' } }`. Excel shows them in tips. `shown: true` in `levels` gives a property a column of its own, see below.
 - `calculatedMembers: true` asks for calculated members of hierarchies as well.
 - `members` in `levels` gives the order of the members. Without it the package takes the order from the cells, which is not enough where no part of the table shows two members beside each other.
-- Levels of a new table have no subtotals, as in Excel; `fields: { '[Place].[Geo].[Country]': { subtotals: true } }` adds them.
+- Levels of a new table have no subtotals, as in Excel; `fields: { '[Place].[Geo].[Country]': { subtotals: true } }` adds them. Excel offers no other functions for subtotals of tables on cubes, so they are refused with `pivot-cube-subtotal-function`.
 - There are no grand totals on an axis with a named set or with a hierarchy without a member for all, as in Excel.
+
+A property with `shown: true` stands in a column of its own behind the levels of its hierarchy, or in a row where the hierarchy is on the columns. New tables take this from the `levels` of their `source`, and other tables from the `levels` of `cube`:
+
+```ts
+sheet.updatePivotTable('Sales', {
+	cube: {
+		cells, // each city with its mayor: { name, caption, properties: { '[Place].[City].[City].[Mayor]': 'Ada' } }
+		levels: {
+			'[Place].[City]': [
+				{ name: '[Place].[City].[City]', caption: 'City', properties: [{ name: '[Place].[City].[City].[Mayor]', caption: 'Mayor', shown: true }] },
+			],
+		},
+	},
+});
+```
+
+- `shown: false` takes the column away. Without `shown` it stays as it is, also when the hierarchy moves to another axis. A table forgets it when the hierarchy leaves the table.
+- Members need a value for every property with a column, and an empty text when they have none. Only values that the table shows already can be left out. Otherwise the edit throws `pivot-cube-needs-properties`.
+- Properties stand in the order in which the table lists them, not in the order asked for, as in Excel.
+- Outside outline form, a property of an outer level is only shown while no deeper level is, as in Excel.
+- `pivotTables` of a sheet model marks such properties with `shown: true`.
 
 The cube applies filters by label, by value and for the largest members, so give the results that they leave, and `cells: []` when they leave nothing. A field that is sorted by results is sorted anew from the cells. This may need results that the table does not show, such as the total of a column that is not there; without them the members keep the order of the cells. When members come or go, Excel goes on to sort by the row or column at the same place in the list of members, and forgets the sort when there is none; so does this package.
 

@@ -5,7 +5,7 @@
  * @module legacy-excel-pivot-newer-cells
  */
 import { isCompact, type NewerView } from './legacy-excel-pivot-newer.js';
-import { BLANK_LINE, FIELD_BITS, isBare, isClosed, VALUES, type PivotLine, type PivotView } from './legacy-excel-pivot-view.js';
+import { BLANK_LINE, drawnView, FIELD_BITS, isBare, isClosed, keptPlaces, VALUES, type PivotLine, type PivotView } from './legacy-excel-pivot-view.js';
 import type { XlsCellValue } from './legacy-excel-workbook-types.js';
 
 /** Format of a cell; borders and colors come from the style of the table. */
@@ -38,14 +38,26 @@ export interface PivotTexts {
 	cube?: (row: PivotLine, column: PivotLine) => boolean;
 }
 
-/** Column of each level of the row labels; a compact field shares its column with the next one. */
+const isProperty = ({ properties }: PivotView, field: number | undefined): boolean => properties?.some((one) => one.field === field) === true;
+
+/** Column of each level of the row labels; a compact field shares its column with the next one, unless a property follows. */
 export function labelColumns(view: PivotView, newer: NewerView): number[] {
 	let next = 0;
-	return view.rows.map((field) => (isCompact(view, newer, field) ? next : next++));
+	return view.rows.map((field, level) => (!isProperty(view, field) && isCompact(view, newer, field) && !isProperty(view, view.rows[level + 1]) ? next : next++));
+}
+
+/** Columns that the captions of the column fields need. */
+export function captionColumns(table: PivotView, newer: NewerView): number {
+	const view = drawnView(table);
+	const { columns } = view;
+	if (!columns.some((field) => field !== VALUES)) return 1;
+	if (!newer.compact || table.columns.indexOf(VALUES) > 0) return columns.length;
+	return columns.reduce((last, field, at) => (isProperty(view, field) ? at : last), 0) + 1;
 }
 
 /** Sizes the table: rows of captions and columns of labels. */
-export function newerHead(view: PivotView, newer: NewerView): { heads: number; labels: number; firstHead: number } {
+export function newerHead(table: PivotView, newer: NewerView): { heads: number; labels: number; firstHead: number } {
+	const view = drawnView(table);
 	const { rows, columns } = view;
 	const real = columns.some((field) => field !== VALUES);
 	const at = labelColumns(view, newer);
@@ -64,7 +76,8 @@ export function newerHead(view: PivotView, newer: NewerView): { heads: number; l
 	return { heads: tall ? 2 : 1, labels, firstHead: columns.length ? (tall ? 1 : 0) : tall ? 2 : 1 };
 }
 
-export function newerCells(view: PivotView, newer: NewerView, texts: PivotTexts): NewerCell[] {
+export function newerCells(table: PivotView, newer: NewerView, texts: PivotTexts): NewerCell[] {
+	const view = drawnView(table);
 	const { row, col, rows, columns, values, firstData, firstDataCol, rowLines, columnLines, fields } = view;
 	const out: NewerCell[] = [];
 	const add = (r: number, c: number, value: XlsCellValue, look: PivotLook = {}): void => {
@@ -84,10 +97,9 @@ export function newerCells(view: PivotView, newer: NewerView, texts: PivotTexts)
 	if (real) {
 		if (single !== undefined && (rows.length || newer.classicGrid)) add(row, col, single, button);
 		if (newer.headers) {
-			let c = firstDataCol;
 			columns.forEach((field, level) => {
-				if (level && newer.compact) return;
-				add(row, c++, newer.compact && !level ? newer.columnCaption : texts.caption(field), button);
+				if (level && newer.compact && !isProperty(view, field)) return;
+				add(row, firstDataCol + level, newer.compact && !level ? newer.columnCaption : texts.caption(field), button);
 			});
 		}
 	} else if (columns.length && last > row && newer.headers) add(row, firstDataCol, texts.caption(VALUES), button);
@@ -133,7 +145,7 @@ export function newerCells(view: PivotView, newer: NewerView, texts: PivotTexts)
 		const own = inRows ? line : column;
 		if (!inRows && !columns.includes(VALUES)) return true;
 		let any = known.get(own);
-		if (any === undefined) known.set(own, (any = (inRows ? columnLines : view.rowLines).some((other) => texts.cell(inRows ? own : other, inRows ? other : own, own.value) !== null)));
+		if (any === undefined) known.set(own, (any = (inRows ? table.columnLines : table.rowLines).some((other) => texts.cell(inRows ? own : other, inRows ? other : own, own.value) !== null)));
 		return any;
 	};
 
@@ -151,10 +163,13 @@ export function newerCells(view: PivotView, newer: NewerView, texts: PivotTexts)
 		const { type, path } = line;
 		const r = firstData + i;
 		let same = 0;
-		while (same < path.length - 1 && before[same] === path[same]) same++;
+		if (texts.cube) same = keptPlaces(before, path, (level) => !isProperty(view, rows[level]));
+		else while (same < path.length - 1 && before[same] === path[same]) same++;
 		if (type === BLANK_LINE) {
 			const level = path.length - 1;
-			add(r, col + at[level]!, null, { ...format(rows[level]), ...left(level) });
+			// So do places that differ from the line before it, when properties stand in the table.
+			if (rows.length > table.rows.length) for (let open = same; open < level; open++) if (open && at[open] !== at[open - 1]) add(r, col + at[open]!, null, left(open));
+			if (level >= 0) add(r, col + at[level]!, null, { ...format(rows[level]), ...left(level) });
 		} else if (type) {
 			const level = Math.max(1, path.length) - 1;
 			// The first total over all outer items has an empty label for them.
@@ -164,19 +179,21 @@ export function newerCells(view: PivotView, newer: NewerView, texts: PivotTexts)
 			for (let level = same; level < path.length; level++) {
 				if (path[level]! < 0) {
 					const look = left(level);
-					if (look.align) add(r, col + at[level]!, null, look);
+					// The label of an outer item can stand in the same column.
+					if (look.align && at[level] !== at[level - 1]) add(r, col + at[level]!, null, look);
 					continue;
 				}
 				const { value, date } = texts.label(rows[level]!, path[level]!);
 				add(r, col + at[level]!, value, { ...format(rows[level], date), ...left(level) });
 			}
 		if (!rows.length && firstDataCol > col) add(r, col, newer.classicGrid ? 'Total' : (single ?? null));
-		const bare = isBare(view, rows, line);
-		columnLines.forEach((column, c) => {
+		const own = table.rowLines[i]!;
+		const bare = isBare(table, table.rows, own);
+		table.columnLines.forEach((column, c) => {
 			const index = type === BLANK_LINE && rows.includes(VALUES) ? 0 : rows.includes(VALUES) ? line.value : columns.includes(VALUES) ? column.value : 0;
-			add(r, firstDataCol + c, bare ? null : texts.cell(line, column, index), texts.cube && (bare || !returned(line, column)) ? { numFmt: 0 } : { numFmt: values[index]!.numFmt });
+			add(r, firstDataCol + c, bare ? null : texts.cell(own, column, index), texts.cube && (bare || !returned(own, column)) ? { numFmt: 0 } : { numFmt: values[index]!.numFmt });
 		});
-		before = type ? path.slice(0, -1) : path;
+		before = type && !(type === BLANK_LINE && rows.length > table.rows.length) ? path.slice(0, -1) : path;
 	});
 	return newer.merged ? mergeLabels(view, newer, out) : out;
 }
@@ -204,8 +221,10 @@ function runs(lines: readonly PivotLine[], level: number): [number, number][] {
 }
 
 /** Whether the labels of the rows stand at the left, as in compact form. */
-const isLeft = ({ rows, fields }: PivotView, newer: NewerView): boolean =>
-	newer.compact && rows.some((field) => (field === VALUES ? newer.outlineData : (fields[field]!.flags & FIELD_BITS.outline) !== 0));
+const isLeft = (view: PivotView, newer: NewerView): boolean => newer.compact && hasOutline(view, newer);
+
+const hasOutline = (view: PivotView, newer: NewerView): boolean =>
+	view.rows.some((field) => (field === VALUES ? newer.outlineData : !isProperty(view, field) && (view.fields[field]!.flags & FIELD_BITS.outline) !== 0));
 
 /** Centers the captions and labels, and merges the cells that a label stands for. */
 function mergeLabels(view: PivotView, newer: NewerView, cells: readonly NewerCell[]): NewerCell[] {
@@ -216,9 +235,9 @@ function mergeLabels(view: PivotView, newer: NewerView, cells: readonly NewerCel
 	const labels = firstDataCol - col;
 	const top = firstData - columns.length;
 	const at = labelColumns(view, newer);
-	const plain = (c: number): boolean => rows.every((field, level) => at[level] !== c || !isCompact(view, newer, field)) && at.filter((item) => item === c).length === 1;
+	const plain = (c: number): boolean => rows.every((field, level) => at[level] !== c || isProperty(view, field) || !isCompact(view, newer, field)) && at.filter((item) => item === c).length === 1;
 	const results = cells.filter((cell) => cell.row >= firstData && cell.col >= firstDataCol);
-	const outline = rows.some((field) => (field === VALUES ? newer.outlineData : (view.fields[field]!.flags & FIELD_BITS.outline) !== 0));
+	const outline = hasOutline(view, newer);
 	const blocks = firstData + rowLines.findIndex(({ block }) => block);
 	for (let r = row; r <= lastRow; r++)
 		for (let c = col; c <= (r < firstData ? lastCol : firstDataCol - 1); c++) {
@@ -265,7 +284,7 @@ export function mergeRuns(view: PivotView, cells: readonly Mergeable[], places: 
 	});
 	columnLines.forEach((line, i) => {
 		const level = Math.max(1, line.path.length) - 1;
-		if (line.type || isClosed(view, columns, line)) merge(top + level, firstDataCol + i, firstData - 1, firstDataCol + i);
+		if (line.type || line.closed || isClosed(view, columns, line)) merge(top + level, firstDataCol + i, firstData - 1, firstDataCol + i);
 	});
 	places.forEach((at, level) => {
 		if (at >= 0) for (const [from, to] of runs(rowLines, level)) merge(firstData + from, col + at, firstData + to, col + at);
@@ -273,6 +292,6 @@ export function mergeRuns(view: PivotView, cells: readonly Mergeable[], places: 
 	rowLines.forEach((line, i) => {
 		const level = Math.max(1, line.path.length) - 1;
 		const at = places[level] ?? -1;
-		if ((line.type || isClosed(view, rows, line)) && at >= 0) merge(firstData + i, col + at, firstData + i, firstDataCol - 1);
+		if ((line.type || line.closed || isClosed(view, rows, line)) && at >= 0) merge(firstData + i, col + at, firstData + i, firstDataCol - 1);
 	});
 }
