@@ -91,12 +91,18 @@ export function revisionAuthors(src: EditSource): string[] {
 	return out;
 }
 
+/** Whether there is a table of authors. Some programs write one of zeros, which stands for none. */
+export function hasAuthorTable(src: EditSource): boolean {
+	const { fc, lcb } = src.ctx.pair(AUTHORS);
+	return src.ctx.table.subarray(fc, fc + lcb).some((b) => b !== 0);
+}
+
 /** The author table with `name` in it, and its index. */
 export function addAuthor(src: EditSource, name: string): { index: number; table: Uint8Array | undefined } {
 	const names = revisionAuthors(src);
 	const known = names.indexOf(name);
 	if (known >= 0) return { index: known, table: undefined };
-	if (src.ctx.pair(AUTHORS).lcb && !names.length) refuse('invalid-table-51');
+	if (hasAuthorTable(src) && !names.length) refuse('invalid-table-51');
 	if (!names.length) names.push('Unknown');
 	names.push(name);
 	return { index: names.length - 1, table: authorTable(names) };
@@ -106,7 +112,7 @@ export function addAuthor(src: EditSource, name: string): { index: number; table
 export function addAuthors(src: EditSource, names: readonly string[]): Uint8Array | undefined {
 	const present = revisionAuthors(src);
 	if (present.length >= names.length) return undefined;
-	return src.ctx.pair(AUTHORS).lcb && !present.length ? refuse('invalid-table-51') : authorTable(names);
+	return hasAuthorTable(src) && !present.length ? refuse('invalid-table-51') : authorTable(names);
 }
 
 function authorTable(names: readonly string[]): Uint8Array {

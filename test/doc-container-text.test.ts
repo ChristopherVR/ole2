@@ -55,6 +55,15 @@ describe('files of other programs', () => {
 		}
 	});
 
+	it('records changes in a document with a table of zeros for the authors', () => {
+		const empty = createDoc();
+		empty.replaceRange(0, 0, 'body');
+		const d = new DocDocument(writeEdit(openEditSource(empty.getBytes()), { tables: new Map([[51, new Uint8Array(22)]]) }));
+		d.recordChanges = { author: 'Me' };
+		d.replaceRange(0, 4, 'text');
+		expect(reopened(d).revisions.map((r) => [r.type, r.author, r.text])).toEqual([['insert', 'Me', 'text'], ['delete', 'Me', 'body']]);
+	});
+
 	it('drops what an input method knows of text that changes', () => {
 		const d = createDoc();
 		d.replaceRange(0, 0, 'first second');

@@ -9,7 +9,7 @@
  */
 import { refuse } from './doc-edit-error.js';
 import { concatBytes, splitPrls } from './doc-edit-prl.js';
-import { revisionAuthors } from './doc-edit-revisions.js';
+import { hasAuthorTable, revisionAuthors } from './doc-edit-revisions.js';
 import type { EditBlock, EditSource } from './doc-edit-source.js';
 
 const [STSH, COMMENTS, FONTS, PROPERTIES, OWNERS, AUTHORS, FONT_FILES, SAVED_BY, LISTS] = [1, 4, 15, 31, 36, 51, 61, 71, 73];
@@ -159,7 +159,7 @@ function dropFonts(src: EditSource, uses: Uses): Uint8Array | undefined {
 }
 
 function dropAuthors(src: EditSource, uses: Uses): Uint8Array | undefined {
-	if (!tableOf(src, AUTHORS).length) return undefined;
+	if (!hasAuthorTable(src)) return undefined;
 	const names = revisionAuthors(src);
 	if (viewOf(tableOf(src, AUTHORS)).getUint16(2, true) !== names.length || !names.length) return refuse(`invalid-table-${AUTHORS}`);
 	const kept = names.map((name, i) => (uses.authors.has(i) ? name : 'Unknown'));
