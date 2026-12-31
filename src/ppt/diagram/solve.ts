@@ -82,13 +82,16 @@ export class Box {
 		order.push(this);
 		this.depth = parent ? parent.depth + 1 : 0;
 		this.children = node.children.map((item) => new Box(item, this, order));
-		// What a constraint says about a font counts for others also when no shape has it.
-		const fonts = new Map(node.constraints.filter(({ type, refType, value, operator }) => isFont(type) && !refType && value && (operator === 'none' || operator === 'equ')).map(({ type, target, value }) => [`${type} ${keyOf(target)}`, value]));
-		this.lines = node.constraints.map((constraint) => {
-			const { refType, source: from } = constraint;
-			const source = refType ? targetsOf(this, from)[0] : undefined;
-			return { owner: this, constraint, targets: targetsOf(this, constraint.target), source, stand: refType && !source && isFont(refType) ? fonts.get(`${refType} ${keyOf(from)}`) : undefined, group: { grown: new Map() } };
-		});
+		// What is said about shapes that are not there still counts for those that go by them.
+		const said = new Map(node.constraints.filter(({ refType, value, operator }) => (refType || value) && (operator === 'none' || operator === 'equ')).map((item) => [`${item.type} ${keyOf(item.target)}`, item]));
+		const through = (item: Constraint, depth = 0): { constraint: Constraint; source: Box | undefined } => {
+			const source = item.refType ? targetsOf(this, item.source)[0] : undefined;
+			const next = item.refType && !source && depth < 4 ? said.get(`${item.refType} ${keyOf(item.source)}`) : undefined;
+			if (!next || next === item) return { constraint: item, source };
+			const { constraint: { refType, source: from, factor, value }, source: other } = through(next, depth + 1);
+			return { constraint: { ...item, refType, source: from, factor: item.factor * factor, value: value * item.factor }, source: other };
+		};
+		this.lines = node.constraints.map((given) => ({ owner: this, given, ...through(given), targets: targetsOf(this, given.target), group: { grown: new Map() } }));
 	}
 	get type(): string {
 		return this.node.algorithm.type;
@@ -109,11 +112,11 @@ interface Group {
 }
 interface Line {
 	readonly owner: Box;
+	/** The constraint of the definition, and what it comes to when it names a shape that is not there. */
+	readonly given: Constraint;
 	readonly constraint: Constraint;
 	readonly targets: readonly Box[];
 	readonly source: Box | undefined;
-	/** Value of a source that no shape stands for. */
-	readonly stand: number | undefined;
 	readonly group: Group;
 }
 /** Make boxes keep a font equal; those that already do so with others take these with them. */
@@ -134,7 +137,7 @@ export function uniteFonts(root: Box): void {
 	for (const box of root.order) {
 		/** Boxes that go by a font that no shape has. */
 		const absent = new Map<string, Box>();
-		for (const { constraint: { type, refType, operator, factor, source }, targets } of box.lines) {
+		for (const { given: { type, refType, operator, factor, source }, targets } of box.lines) {
 			if (!isFont(type) || operator === 'none' || operator === 'gte') continue;
 			if (operator === 'equ' && refType === type && factor === 1) {
 				const same = targetsOf(box, source);
@@ -347,12 +350,12 @@ export function carryOut(box: Box, type: string, value: number, budget: Budget, 
 export function evaluateOwn(box: Box, root: Box, budget: Budget): void {
 	keepRatio(box);
 	for (const line of box.lines) {
-		const { constraint: { type, refType, factor, value: fixed, operator }, targets, source, stand, group } = line;
+		const { constraint: { type, refType, factor, value: fixed, operator }, targets, source, group } = line;
 		budget.spend(targets.length + 1);
 		const own = source === box && targets[0] === box && (refType === 'w' || refType === 'h');
 		// A side that follows the other one of the same shape goes by what that is without it.
 		if (source && targets.length === 1 && targets[0] === source && operator === 'equ' && factor === 1) source.square = false;
-		const base = refType ? (source ? (own ? frameOf(box, refType, box) : valueOf(source, refType, box)) : stand) : fixed;
+		const base = refType ? source && (own ? frameOf(box, refType, box) : valueOf(source, refType, box)) : fixed;
 		if (base === undefined) continue;
 		const free = refType !== undefined && FREE.has(refType) && source !== box && source!.parent !== box;
 		// What is added to a size counts for the box alone.
