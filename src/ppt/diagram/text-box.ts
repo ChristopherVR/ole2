@@ -143,8 +143,8 @@ export function lineCount(text: string, room: number, size: number, bold: boolea
 			// A line may end after a hyphen or dash inside a word, and after no other sign.
 			for (const piece of word.split(DASHED)) {
 				const width = textWidth(piece, size, bold, face);
-				if (width > room + 0.01) return undefined;
-				if (used && used + gap + width > room + 0.01) {
+				if (width > room - 0.01) return undefined;
+				if (used && used + gap + width > room - 0.01) {
 					lines++;
 					used = width;
 				} else used += (used ? gap : 0) + width;
