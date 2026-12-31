@@ -200,6 +200,9 @@ function between(box: Box, type: 'w' | 'h', owner: Box | undefined): number {
 	for (let up = box.parent; up && owner && up.depth > owner.depth; up = up.parent) factor *= up.type === 'lin' ? (type === 'w' ? up.fitX : up.fitY) : 1;
 	return factor;
 }
+function hasGrown({ source, constraint: { refType } }: Line): boolean {
+	return source !== undefined && refType !== undefined && (source.groups.get(refType)?.grown.get(refType) ?? source.grown.get(refType) ?? 1) > 1;
+}
 /** Value of a box as another node sees it, from other values where it has none of its own. */
 export function valueOf(box: Box, type: string, level = box.parent ?? box, from = Infinity): number | undefined {
 	if (type === 'w' || type === 'h') {
@@ -213,8 +216,8 @@ export function frameOf(box: Box, type: string, level: Box, from = Infinity): nu
 	let [least, most] = [-Infinity, Infinity];
 	for (const [{ owner }, limit] of box.least.get(type) ?? []) least = Math.max(least, limit * shrunk(box, type, owner, level, from));
 	for (const [{ owner }, limit] of box.most.get(type) ?? []) most = Math.min(most, limit * shrunk(box, type, owner, level, from));
-	// PowerPoint does not heed two bounds that leave nothing to choose.
-	const bounded = value === undefined || least >= most ? value : Math.max(least, Math.min(most, value));
+	// PowerPoint heeds two bounds that leave nothing to choose only once the size that they go by has grown.
+	const bounded = value === undefined || least > most || (least === most && ![...(box.least.get(type)?.keys() ?? [])].some(hasGrown)) ? value : Math.max(least, Math.min(most, value));
 	if (bounded === undefined || !box.square || (type !== 'w' && type !== 'h')) return bounded;
 	box.square = false;
 	const other = frameOf(box, type === 'w' ? 'h' : 'w', level, from)!;
