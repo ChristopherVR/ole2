@@ -39,10 +39,11 @@ export function addSmartArt(session: EditSession, sheetId: number, bounds: Rect,
 	});
 	if (description !== undefined) setTextProp(shape, PROP.description, description);
 	guarded(() => {
-		const copy = createSmartArt(id, getTextProp(shape, PROP.name) ?? '', bounds, content);
+		const label = getTextProp(shape, PROP.name) ?? '';
+		const copy = createSmartArt(id, label, bounds, content);
 		if (description !== undefined) setAttribute(copy.identity, 'descr', description);
 		layOut(copy, theme);
-		const file = diagramFile(shape, copy, bounds, theme, fallback) ?? refuse('SmartArt has no picture for other programs');
+		const file = diagramFile(label, copy, bounds, theme, fallback) ?? refuse('SmartArt has no picture for other programs');
 		setProps(shape, new Map([[PROP.pictureIndex, addStoredPicture(session, file)]]));
 		copy.store(shape, true);
 	});

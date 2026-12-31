@@ -5,13 +5,16 @@
  * @module ppt/render/theme
  */
 
+import { readFonts } from '../edit/fonts.js';
 import { entryOf, LIST_MASTERS, listEntries } from '../edit/outline.js';
-import { childOf, type PptNode } from '../edit/record-node.js';
+import { childOf, childrenOf, type PptNode } from '../edit/record-node.js';
 import type { EditSession } from '../edit/session.js';
 import { masterIdOf } from '../edit/slide-structure.js';
+import { readMasterStyle } from '../edit/text-styles.js';
 import { attribute, child, elements, parseXml, XmlError, type XmlElement } from '../ooxml/xml.js';
 import { ZipError, ZipPackage } from '../ooxml/zip.js';
-import { RT } from '../record-types.js';
+import { RT, TEXT_TYPE } from '../record-types.js';
+import { plainTheme } from './plain-theme.js';
 
 const RT_THEME = 0x040e;
 const RT_COLOR_MAP = 0x040f;
@@ -31,13 +34,18 @@ const NONE: Theme = { colors: new Map(), fills: [], lines: [], effects: [], font
 
 /** Theme of the master that a sheet belongs to. `scheme` holds the eight colours of the binary scheme. */
 export function readTheme(session: EditSession, sheetId: number, scheme: readonly string[] = []): Theme {
-	const named = new Map(['bg1', 'tx1', 'bg2', 'tx2', 'accent1', 'accent2', 'hlink', 'folHlink'].flatMap((name, i) => (scheme[i] ? [[name, scheme[i]] as const] : [])));
 	const master = masterOf(session, sheetId);
-	return themeOf(master && childOf(master, RT_THEME)?.data, master && childOf(master, RT_COLOR_MAP)?.data, named);
+	const fontOf = (type: number): string | undefined => {
+		const style = master && childrenOf(master, RT.TextMasterStyleAtom).find((node) => node.instance === type);
+		const { font } = (style && readMasterStyle(style)[0]?.cf) ?? {};
+		return font === undefined ? undefined : readFonts(session.document).get(font);
+	};
+	const standard = scheme.length < 8 ? undefined : plainTheme(scheme, { major: fontOf(TEXT_TYPE.title), minor: fontOf(TEXT_TYPE.body) });
+	return themeOf(master && childOf(master, RT_THEME)?.data, master && childOf(master, RT_COLOR_MAP)?.data, standard);
 }
-/** The theme in a package, with the colour map that belongs to it. `named` has the colours to use without one. */
-export function themeOf(data: Uint8Array | undefined, mapping: Uint8Array | undefined, named: ReadonlyMap<string, string> = new Map()): Theme {
-	if (!data) return { ...NONE, colors: named };
+/** The theme in a package, with the colour map that belongs to it. `standard` is what holds without one. */
+export function themeOf(data: Uint8Array | undefined, mapping: Uint8Array | undefined, standard: Theme = NONE): Theme {
+	if (!data) return standard;
 	try {
 		const pack = new ZipPackage(data);
 		const name = pack.names.find((item) => /\/theme\d*\.xml$/.test(item));
@@ -50,8 +58,8 @@ export function themeOf(data: Uint8Array | undefined, mapping: Uint8Array | unde
 			if (value && /^[\da-f]{6}$/i.test(value)) colors.set(item.name.slice(2), value.toUpperCase());
 		}
 		const map = mapping && parseXml(new TextDecoder().decode(mapping)).root;
-		for (const [key, standard] of Object.entries(MAP)) {
-			const value = colors.get((map && attribute(map, key)) ?? standard) ?? named.get(key);
+		for (const [key, usual] of Object.entries(MAP)) {
+			const value = colors.get((map && attribute(map, key)) ?? usual) ?? standard.colors.get(key);
 			if (value) colors.set(key, value);
 		}
 		const styles = child(parts, 'a:fmtScheme');
@@ -63,7 +71,7 @@ export function themeOf(data: Uint8Array | undefined, mapping: Uint8Array | unde
 		const [major, minor] = [font('a:majorFont'), font('a:minorFont')];
 		return { colors, fills: list('a:fillStyleLst'), lines: list('a:lnStyleLst'), effects: list('a:effectStyleLst'), fonts: { ...(major ? { major } : {}), ...(minor ? { minor } : {}) } };
 	} catch (error) {
-		if (error instanceof ZipError || error instanceof XmlError) return { ...NONE, colors: named };
+		if (error instanceof ZipError || error instanceof XmlError) return standard;
 		throw error;
 	}
 }

@@ -63,6 +63,8 @@ function around(boxes: readonly Box[]): Frame | undefined {
 }
 
 /** Whether a box makes its children smaller in both directions at once. */
+/** How much further apart than its own rules say a circle can put boxes. */
+const MAX_SPREAD = 100;
 const zooms = (box: Box): boolean => box.type === 'snake' || box.type === 'cycle' || (box.type === 'lin' && box.param('fallback', '1D') === '2D');
 /** Whether the text of a box turns with its shape. */
 export const turnsText = (box: Box): boolean => {
@@ -608,8 +610,7 @@ export class Arranger {
 			return most;
 		};
 		/** Places around the middle of the circle, and the frame around them. */
-		const places = (): Frame => {
-			const long = radius();
+		const places = (long = radius()): Frame => {
 			items.forEach((next, i) => {
 				next.x = Math.sin(angles[i]!) * long - next.w / 2;
 				next.y = -Math.cos(angles[i]!) * long - next.h / 2;
@@ -626,7 +627,18 @@ export class Arranger {
 			return { w: w * zoom, h: h * zoom };
 		}, 'both');
 		if (this.#again) return false;
-		const frame = places();
+		// Boxes that the frame made smaller in one direction move apart until the circle fills it in the other.
+		const close = radius();
+		const inside = (long: number): boolean => {
+			const { w, h } = places(long);
+			return w <= box.w + near && h <= box.h + near;
+		};
+		let long = close;
+		if (close > near && inside(close)) {
+			while (long < close * MAX_SPREAD && inside(long * 2)) long *= 2;
+			for (let step = long / 2; step > close / 1000; step /= 2) if (inside(long + step)) long += step;
+		}
+		const frame = places(long);
 		const place = (name: string, rest: number): number => (rest === Infinity || name === 'l' || name === 't' ? 0 : name === 'r' || name === 'b' ? rest : rest / 2);
 		const [x, y] = [place(box.param('horzAlign', 'ctr'), box.w - frame.w), place(box.param('vertAlign', 'ctr'), box.h - frame.h)];
 		for (const next of middle ? [middle, ...items] : items) {
