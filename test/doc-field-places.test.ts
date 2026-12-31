@@ -73,13 +73,32 @@ describe('the order of an index', () => {
 
 	it('finds the code of a language tag', () => {
 		expect([languageCode('en-US'), languageCode('lv'), languageCode('de-AT'), languageCode('es'), languageCode('zh-CN'), languageCode('zh-TW'), languageCode('xx')])
-			.toEqual([1033, 1062, 3079, 3082, undefined, 1028, undefined]);
-		expect(indexOrder(2052)).toBeUndefined();
+			.toEqual([1033, 1062, 3079, 3082, 2052, 1028, undefined]);
 	});
 	it('knows what it cannot sort', () => {
-		expect(indexOrder(1042)!.knows('漢')).toBe(false);
-		expect(indexOrder(1041)!.knows('漢')).toBe(true);
-		expect(indexOrder(1028)!.letter('漢')).toBeUndefined();
+		// The order of strokes in mainland China, a reading that KS X 1001 does not have, and a character that Word puts elsewhere than CLDR.
+		expect(indexOrder(2052)!.knows(['a', '汉'])).toBe(false);
+		expect(indexOrder(1042)!.knows(['漢', '趕'])).toBe(false);
+		expect(indexOrder(1028)!.knows(['漢', '響'])).toBe(false);
+		// Hangul stands among the Chinese characters.
+		expect(indexOrder(1041)!.knows(['漢', '한'])).toBe(false);
+		expect(indexOrder(1028)!.knows(['漢', '한'])).toBe(false);
+		expect(indexOrder(1041)!.knows(['漢', 'かな'])).toBe(true);
+	});
+});
+
+describe('Chinese characters in an index', () => {
+	// `heading: entries` as Word 16 showed them.
+	it.each([
+		[1028, 'Ａ: apple / 一劃: 一 / 二劃: 丁 了 人 / 三劃: 三 上海 口 大 山 / 四劃: 中 水 / 五劃: 北京 / 符號: 电 / 六劃: 地 行 / 符號: 张 / 八劃: 長城 / 九劃: 重庆 音樂 / 十一劃: 得 都 / 十二劃: 單 曾 / 十四劃: 漢字 銀行 / 十六劃: 學校 龍'],
+		[1042, 'Ａ: apple / ㄱ: 口 / ㄷ: 單 大 都 得 / ㄹ: 了 龍 / ㅂ: 北京 / ㅅ: 山 三 上海 水 / ㅇ: 銀行 音樂 人 一 / ㅈ: 長城 丁 中 曾 地 / ㅎ: 學校 漢字 行'],
+		[2052, '符号: $5 / Ａ: apple / 符号: エ'],
+	])('sorts and heads them in language %s', (id, shown) => {
+		const order = indexOrder(id)!, wanted = shown.split(' / ').map((x) => x.split(': ')).flatMap(([h, list]) => list!.split(' ').map((e) => [h, e]));
+		const entries = wanted.map(([, e]) => e!), sorted = [...entries].reverse().sort(order.compare);
+		expect(order.knows(entries)).toBe(true);
+		let current: string | undefined;
+		expect(sorted.map((e) => [(current = order.letter(e, current)), e])).toEqual(wanted);
 	});
 });
 

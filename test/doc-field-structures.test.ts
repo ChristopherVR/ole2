@@ -119,7 +119,7 @@ describe('tables of contents and indexes', () => {
 
 	it('refuses an index in a language whose order is not known', () => {
 		const d = new DocDocument(source);
-		d.addField(0, 'INDEX \\z "2052"', 'old');
+		d.addField(0, 'INDEX \\z "2047"', 'old');
 		expect(d.updateFields({ kinds: ['INDEX'], layout: { pageNumber: () => 1 } })[0]).toMatchObject({ status: 'skipped', reason: 'unsupported-language', result: 'old' });
 	});
 

@@ -168,8 +168,8 @@ export function indexContent(source: EntrySource, f: DocField, p: ParsedField, l
 		if (at.pages.at(-1)?.text !== text.text) at.pages.push(text);
 	}
 
-	const checked = (n: Node): void => { for (const x of n.children.values()) { if (!order.knows(x.key)) skip('unsupported-language'); checked(x); } };
-	checked(root);
+	const keys = (n: Node): string[] => [...n.children.values()].flatMap((x) => [x.key, ...keys(x)]);
+	if (!order.knows(keys(root))) skip('unsupported-language');
 	const sorted = (n: Node) => [...n.children.values()].sort((a, b) => order.compare(a.key, b.key));
 	// The letters of `\p` compare without their case and accents.
 	const top = sorted(root).filter((n) => !letters || within(n.key, letters[1]!, letters[2]!));
