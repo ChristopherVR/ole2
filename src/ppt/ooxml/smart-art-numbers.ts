@@ -5,6 +5,7 @@
  * @module ppt/ooxml/smart-art-numbers
  */
 
+import { layoutId } from '../diagram/proven.js';
 import type { ShapeCopy } from './shape-copy.js';
 import type { Diagram } from './smart-art.js';
 import { readTextXml, writeTextXml } from './text-xml.js';
@@ -24,7 +25,8 @@ const NUMBERED: Readonly<Record<string, number>> = {
 };
 
 /** Digits of the numbers that a layout gives its nodes; undefined for one without numbers. */
-function digits(copy: ShapeCopy, layout: string): number | undefined {
+function digits(copy: ShapeCopy, id: string): number | undefined {
+	const layout = layoutId(id);
 	const known = layout.startsWith(LAYOUTS) ? NUMBERED[layout.slice(LAYOUTS.length)] : undefined;
 	if (known) return known;
 	const part = copy.related({ type: 'diagramLayout' });

@@ -11,7 +11,7 @@ import { attribute, child, childrenNamed, type XmlElement } from '../ooxml/xml.j
 import type { Theme } from '../render/theme.js';
 import { readLayout, Unlaid } from './definition.js';
 import { drawGraphic } from './drawing.js';
-import { isProven } from './proven.js';
+import { isProven, layoutId } from './proven.js';
 import { stockColors, stockLayout, stockStyle } from './stock.js';
 
 export { Unlaid } from './definition.js';
@@ -35,7 +35,7 @@ export function layOutGraphic({ data, layout, style, colors, theme, width, heigh
 	const points = childrenNamed(child(data, 'dgm:ptLst') ?? data, 'dgm:pt');
 	const start = child(points.find((point) => attribute(point, 'type') === 'doc'), 'dgm:prSet');
 	const name = (key: string): string => (start && attribute(start, key)) ?? '';
-	const id = name('loTypeId');
+	const id = layoutId(name('loTypeId'));
 	const proven = isProven(id);
 	if (!proven && isBuiltIn(id)) throw new Unlaid('Layout is not laid out here as PowerPoint does');
 	for (const part of ['dgm:bg', 'dgm:whole']) if (child(data, part)?.children.length) throw new Unlaid('SmartArt has a background of its own');

@@ -127,6 +127,7 @@ export interface TextRules {
 /** Indent of a bullet, in points. */
 export const bulletIndent = (size: number): number => (size < 12 ? 4.5 : size < 16 ? 9 : size < 20 ? 13.5 : size < 28 ? 18 : 22.5);
 
+const DASHED = /(?=[^-–—])(?<=[^-–—][-–—]+)/;
 /** Lines of a text in a width, or undefined when a word is too long for it. */
 export function lineCount(text: string, room: number, size: number, bold: boolean, face: string): number | undefined {
 	let lines = 1;
@@ -138,12 +139,17 @@ export function lineCount(text: string, room: number, size: number, bold: boolea
 			used = 0;
 		}
 		for (const word of part.split(' ')) {
-			const width = textWidth(word, size, bold, face);
-			if (width > room + 0.01) return undefined;
-			if (used && used + blank + width > room + 0.01) {
-				lines++;
-				used = width;
-			} else used += (used ? blank : 0) + width;
+			let gap = blank;
+			// A line may end after a hyphen or dash inside a word, and after no other sign.
+			for (const piece of word.split(DASHED)) {
+				const width = textWidth(piece, size, bold, face);
+				if (width > room + 0.01) return undefined;
+				if (used && used + gap + width > room + 0.01) {
+					lines++;
+					used = width;
+				} else used += (used ? gap : 0) + width;
+				gap = 0;
+			}
 		}
 	}
 	return lines;
