@@ -77,6 +77,16 @@ export function buildFlow(createPub) {
 		shape.verticalText = true;
 		beside('ellipse', { x: 140, y: 90, width: 70, height: 50 }, { wrap: 'square', wrapDistances: { left: 12, top: 4, right: 3, bottom: 9 } }, 2);
 	});
+	// The line of a shape reaches further at its corners.
+	box('pointed line', 120, () => beside('triangle', { x: 100, y: 90, width: 105, height: 70 }, { wrap: 'square' }, 12));
+	box('sharp line', 120, () => beside('rightTriangle', { x: 80, y: 100, width: 120, height: 25 }, { wrap: 'square' }, 8));
+	box('curves', 117, () => {
+		const shape = page.addFreeform([{ type: 'move', x: 120, y: 90 }, { type: 'curve', x1: 200, y1: 80, x2: 220, y2: 150, x: 170, y: 180 }, { type: 'curve', x1: 190, y1: 120, x2: 130, y2: 150, x: 120, y: 90 }, { type: 'close' }]);
+		shape.setLine({ widthPoints: 7 });
+		shape.wrap = 'tight';
+	});
+	box('through a round shape', 95, () => beside('ellipse', { x: 120, y: 80, width: 80, height: 100 }, { wrap: 'through', wrapSide: 'largest' }));
+	box('through a pointed shape', 120, () => beside('diamond', { x: 120, y: 80, width: 80, height: 100 }, { wrap: 'through', wrapSide: 'largest' }));
 	for (const [name, diagonal, first, second, height] of [['down', 'down', 14, 20, 120], ['up', 'up', 14, 16, 120], ['higher', 'up', 20, 34, 80]]) {
 		const shape = next().addTable({ x: 50, y: 50, width: 200, height, rows: 1, columns: 1, texts: [[words(first)]] });
 		shape.name = name;
