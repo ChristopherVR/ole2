@@ -71,7 +71,7 @@ function approach(least: number, fits: (factor: number) => boolean): number {
 }
 /** Frame around boxes; undefined when none of them takes room up. */
 function around(boxes: readonly Box[]): Frame | undefined {
-	const frames = boxes.filter((next) => (next.type === 'conn' ? next.w || next.h : next.w && next.h) && (next.type === 'sp' ? next.node.shape.type !== 'none' || next.children.length > 0 || (next.values.has('w') && next.values.has('h')) : next.type !== 'composite' || next.extent)).map((next) => (next.extent ? { x: next.x + next.extent.x, y: next.y + next.extent.y, w: next.extent.w, h: next.extent.h } : next));
+	const frames = boxes.filter((next) => (next.type === 'conn' ? next.w || next.h : next.w && next.h) && (next.type === 'sp' ? next.node.shape.type !== 'none' || next.children.length > 0 || next.values.has('w') === next.values.has('h') : next.type !== 'composite' || next.extent)).map((next) => (next.extent ? { x: next.x + next.extent.x, y: next.y + next.extent.y, w: next.extent.w, h: next.extent.h } : next));
 	if (!frames.length) return undefined;
 	const [x, y] = [Math.min(...frames.map((item) => item.x)), Math.min(...frames.map((item) => item.y))];
 	return { x, y, w: Math.max(...frames.map((item) => item.x + item.w)) - x, h: Math.max(...frames.map((item) => item.y + item.h)) - y };
@@ -882,11 +882,13 @@ export function placed(root: Box): Placed[] {
 		const rotation = box.turn;
 		const seen = { x, y, w, h };
 		if (box.node.shape.rotation % 180 === 0 || box.node.shape.type === 'none') return { box, x, y, w, h, rotation, seen };
-		// The turned shape fills its box, so that the shape itself is another size.
+		// The turned shape is as large as its box can hold, so that the shape itself is another size.
 		const [cos, sin] = [Math.abs(Math.cos((rotation * Math.PI) / 180)), Math.abs(Math.sin((rotation * Math.PI) / 180))];
-		const even = Math.abs(cos - sin) < 1e-6;
-		const width = even ? Math.min(w, h) / (cos + sin) : (w * cos - h * sin) / (cos * cos - sin * sin);
-		const height = even ? width : (h * cos - w * sin) / (cos * cos - sin * sin);
+		const less = Math.min(w, h) / 2;
+		// In a long and narrow box it touches the long sides only.
+		const narrow = less * 2 <= 2 * sin * cos * Math.max(w, h) + near;
+		const width = narrow ? less / (w >= h ? sin : cos) : (w * cos - h * sin) / (cos * cos - sin * sin);
+		const height = narrow ? less / (w >= h ? cos : sin) : (h * cos - w * sin) / (cos * cos - sin * sin);
 		if (width < -near || height < -near) throw new Unlaid('Layout turns a shape that does not fit its frame');
 		return { box, x: x + (w - width) / 2, y: y + (h - height) / 2, w: width, h: height, rotation, seen };
 	});
