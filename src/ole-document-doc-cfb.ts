@@ -1,5 +1,6 @@
 /* Adapted from ChristopherVR/pptx-viewer packages/core/src/core/utils, Apache-2.0. Original source: https://github.com/ChristopherVR/pptx-viewer. */
 import { readDocFib } from './ole-document-doc-fib.js';
+import { withRootName } from './doc-root-name.js';
 /**
  * Unwrap/rewrap the OLE2 (MS-CFB) container around a legacy `.doc` (Word
  * 97-2003) embedding's `WordDocument` and table (`0Table`/`1Table`) streams.
@@ -52,7 +53,8 @@ export function wholeSectors(bytes: Uint8Array): Uint8Array {
 }
 
 /** Unwrap a `.doc` payload's CFB container. Returns `undefined` if it is not a readable `WordDocument` CFB payload. */
-export function unwrapDocBytes(bytes: Uint8Array): ParsedDocCfbUnwrap | undefined {
+export function unwrapDocBytes(input: Uint8Array): ParsedDocCfbUnwrap | undefined {
+	const bytes = withRootName(input);
 	if (
 		bytes.length < 8 ||
 		bytes[0] !== 0xd0 ||

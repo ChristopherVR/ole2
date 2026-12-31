@@ -64,6 +64,8 @@ export function perCellDefault(opcode: number, cells: number): number[] | undefi
 }
 
 const CELL_WIDTH = 0xd635;
+/** Records that only make, remove or size cells. */
+const CELL_DEFINITIONS: ReadonlySet<number> = new Set([0xd608, 0x9601, 0x7621, 0x5622, 0x7623, 0x5624, 0x5625, 0xd62b]);
 const DEFINITION = 0xd608;
 
 const u16 = (b: Uint8Array, at: number) => (b[at] ?? 0) | ((b[at + 1] ?? 0) << 8);
@@ -204,8 +206,10 @@ export function writeTap(tap: Tap): Uint8Array {
 	if (cells.some((c) => c.width < 1) || width > MAX_WIDTH || left + width > 0x7fff) refuse('table-width');
 	const out = new Map<number, Uint8Array[]>();
 	const add = (seq: number, bytes: Uint8Array) => out.set(seq, [...(out.get(seq) ?? []), bytes]);
-	for (const [seq, bytes] of tap.row) add(seq, bytes);
-	add(tap.places.get(-1)!, definition(cells, left));
+	const place = tap.places.get(-1)!;
+	const early = beforeDefinition(tap, place);
+	for (const [seq, bytes] of tap.row) add(early.has(seq) ? place - 1 + seq / 0x10000 : seq, bytes);
+	add(place, definition(cells, left));
 	for (const list of LISTS) {
 		const seq = tap.places.get(-list.opcodes[0]!);
 		if (seq !== undefined) for (const bytes of writeList(cells, list)) add(seq, bytes);
@@ -224,6 +228,21 @@ export function writeTap(tap: Tap): Uint8Array {
 		}
 	}
 	return concatBytes([...out.keys()].sort((a, b) => a - b).flatMap((seq) => out.get(seq)!));
+}
+
+/**
+ * Setting the cell margin moves the left edge by the difference, so with the
+ * edge given in full the margin has to come first, after the style that resets
+ * it. Newer versions of Word write the rows for themselves the other way round.
+ */
+function beforeDefinition(tap: Tap, place: number): Set<number> {
+	const out = new Set([...tap.row].filter(([seq, b]) => seq > place && b[0] === 0x02 && b[1] === 0x96).map(([seq]) => seq));
+	if (!out.size) return out;
+	const own = [...tap.places.keys(), ...tap.row.keys()].filter((seq) => seq > place && !CELL_DEFINITIONS.has(tap.places.get(seq) ?? 0));
+	const next = Math.min(...own);
+	const style = tap.row.get(next);
+	if (style?.[0] === 0x3a && style[1] === 0x56) out.add(next);
+	return out;
 }
 
 function definition(cells: readonly TapCell[], left: number): Uint8Array {

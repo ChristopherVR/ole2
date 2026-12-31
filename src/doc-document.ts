@@ -15,6 +15,7 @@ import type { DocCompactOptions } from './doc-compact.js';
 import type { DocCompactLoss } from './doc-compact-damage.js';
 import type { DocNewListOptions } from './doc-edit-lists.js';
 import type { DocNewStyleOptions } from './doc-edit-styles.js';
+import { withRootName } from './doc-root-name.js';
 import { DocEditor, docHandles } from './doc-edit-handles.js';
 import { listNumber, listPlaces } from './doc-list-numbers.js';
 import type { DocListNumber } from './doc-list-numbers.js';
@@ -194,7 +195,9 @@ export class DocDocument extends Ole2DocumentBase {
 	#alignmentsCache: { revision: number; alignments: readonly (DocParagraphAlignment | undefined)[] } | undefined;
 
 	constructor(input: Uint8Array) {
-		super(input);
+		const named = withRootName(input);
+		super(named);
+		if (named !== input) this.keepUntouched(new Uint8Array(input));
 		const text = readOleDocParagraphs(this.getBytes());
 		if (!text) throw new Ole2DocumentError('invalid-format', 'Not a supported unencrypted DOC document');
 		this.#text = Object.freeze(text);

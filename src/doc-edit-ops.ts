@@ -9,7 +9,7 @@ import { refuse } from './doc-edit-error.js';
 import { FontEditor } from './doc-edit-fonts.js';
 import { characterEdits, paragraphEdits } from './doc-edit-format.js';
 import type { DocCharacterFormatChange, DocParagraphFormatChange } from './doc-edit-format-types.js';
-import { editGrpprl, inheritableChpx, inheritablePapx, joinPrls, prl16, splitPrls, withTableMembership } from './doc-edit-prl.js';
+import { concatBytes, editGrpprl, filterPrls, inheritableChpx, inheritablePapx, joinPrls, prl16, splitPrls, withTableMembership } from './doc-edit-prl.js';
 import { paragraphAt, paragraphIndexAt, readBlock, writeEdit } from './doc-edit-source.js';
 import type { EditBlock, EditParagraph, EditRun, EditSource } from './doc-edit-source.js';
 import type { DocFormatParagraph } from './doc-formatting.js';
@@ -400,24 +400,51 @@ export interface RowRange {
 }
 
 /** Insert a row with the formatting of `row` before or after it; `texts` fills the cells from the left. */
+/** Marks the last paragraph of a cell in a nested table. */
+export const INNER_CELL = 0x244b;
+
+/** Nesting level a paragraph names, 1 when it names none. */
+export function namedLevel(grpprl: Uint8Array): number {
+	const own = splitPrls(grpprl).filter((x) => x.opcode === 0x6649).at(-1)?.bytes;
+	return own ? own[2]! : 1;
+}
+
+/** A cell with the given text and formatting; `model` gives the formatting of its text. */
+export function cellBlock(model: EditBlock, full: Pick<EditParagraph, 'istd' | 'grpprl'>, markRun: Uint8Array, text: unknown): EditBlock {
+	const lines = editableText(text ?? '').split('\r');
+	const value = lines.join('\r');
+	return {
+		text: value + model.text.at(-1)!,
+		runs: [{ length: value.length, grpprl: neighbourFormatting(model, 0, model.text.length - 1) }, { length: 1, grpprl: markRun }],
+		paragraphs: lines.map((line, i) => ({
+			length: line.length + 1, istd: full.istd, grpprl: i === lines.length - 1 ? full.grpprl : inheritablePapx(full.grpprl),
+		})),
+	};
+}
+
+/**
+ * The cell a new row or column gets next to the cell `model`: Word formats it
+ * like the first paragraph of that cell and its first character.
+ */
+export function startedCell(model: EditBlock, text: unknown): EditBlock {
+	const [first, last] = [model.paragraphs[0]!, model.paragraphs.at(-1)!].map((p) => p.expanded ?? p) as [EditParagraph, EditParagraph];
+	// A cell may start with a table of its own.
+	if (namedLevel(first.grpprl) !== namedLevel(last.grpprl)) return cellBlock(model, last, inheritableChpx(model.runs.at(-1)!.grpprl), text);
+	const inner = splitPrls(last.grpprl).filter((x) => x.opcode === INNER_CELL).map((x) => x.bytes);
+	const grpprl = concatBytes([filterPrls(first.grpprl, (op) => op !== INNER_CELL), ...inner]);
+	return cellBlock(model, { istd: first.istd, grpprl }, neighbourFormatting(model, 0, model.text.length), text);
+}
+
 export function insertRow(src: EditSource, row: RowRange, after: boolean, texts: readonly unknown[]): EditOutcome {
 	if (!Array.isArray(texts) || texts.length > row.cells.length) refuse('invalid-cells');
 	const story = storyAt(src, row.cpStart, row.cpEnd);
 	const at = after ? row.cpEnd : row.cpStart;
 	const block: EditBlock = { text: '', runs: [], paragraphs: [] };
 	row.cells.forEach((cell, i) => {
-		const lines = editableText(texts[i] ?? '').split('\r');
-		const mark = paragraphAt(src, cell.markCp);
-		const source = readBlock(src, mark.cpStart, mark.cpEnd);
-		const first = readBlock(src, paragraphAt(src, cell.cpStart).cpStart, paragraphAt(src, cell.cpStart).cpEnd);
-		const text = lines.join('\r');
-		const character = neighbourFormatting(first, 0, first.text.length - 1);
-		const paragraph = source.paragraphs[0]!;
-		block.text += text + source.text.at(-1)!;
-		block.runs.push({ length: text.length, grpprl: character }, { length: 1, grpprl: inheritableChpx(source.runs.at(-1)!.grpprl) });
-		lines.forEach((line, k) => block.paragraphs.push(k === lines.length - 1
-			? { ...paragraph, length: line.length + 1 }
-			: { length: line.length + 1, istd: paragraph.istd, grpprl: inheritablePapx((paragraph.expanded ?? paragraph).grpprl) }));
+		const added = startedCell(readBlock(src, cell.cpStart, cell.markCp + 1), texts[i]);
+		block.text += added.text;
+		block.runs.push(...added.runs);
+		block.paragraphs.push(...added.paragraphs);
 	});
 	const end = readBlock(src, row.cpEnd - 1, row.cpEnd);
 	block.text += end.text;

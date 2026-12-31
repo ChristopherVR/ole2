@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createDoc, DocDocument, readDocFib, unwrapDocBytes } from '../src/index.js';
-import { openEditSource, readBlock } from '../src/doc-edit-source.js';
+import { openEditSource, readBlock, writeEdit } from '../src/doc-edit-source.js';
 import { rewriteFormatting } from '../src/doc-edit-revisions.js';
 
 type Change = (word: DataView, table: DataView, fib: ReturnType<typeof readDocFib>) => void;
@@ -129,6 +129,15 @@ describe('files of older versions and other programs', () => {
 			expect(d.tables[0]?.rows.flatMap((r) => r.cells.map((c) => c.text))).toEqual(left);
 			expect(d.stories[0]!.text).toMatch(/^before\r[^]*after$/u);
 		}
+	});
+
+	it('takes paragraphs marked as part of a table without any row as plain text', () => {
+		const d = source(), src = openEditSource(d.serialize());
+		const block = readBlock(src, 0, 14);
+		block.paragraphs = block.paragraphs.map((p) => ({ ...p, grpprl: Uint8Array.of(0x16, 0x24, 1) }));
+		const file = new DocDocument(writeEdit(src, { content: { start: 0, end: 14, block } }));
+		expect(file.tables).toHaveLength(0);
+		expect(file.paragraphs.map((p) => p.text)).toStrictEqual(['one two three', 'four']);
 	});
 });
 
