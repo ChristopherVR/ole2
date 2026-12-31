@@ -25,15 +25,17 @@ export interface PresNode {
 	label: string;
 	/** Label that the shape would have without one in the layout. */
 	standard: string;
+	/** Formats of the paragraphs by level that the layout states itself. */
+	readonly levels: LayoutDefinition['levels'];
 }
-const NO_SHAPE: ShapeSpec = { type: 'none', rotation: 0, zOrder: 0, hidden: false, picture: false, adjustments: new Map() };
+const NO_SHAPE: ShapeSpec = { type: 'none', rotation: 0, zOrder: 0, hidden: false, picture: false, adjustments: new Map(), format: [] };
 const NO_ALGORITHM: Algorithm = { type: 'composite', params: new Map() };
 const MAX_DEPTH = 150;
 
-export function expand({ root, loops }: LayoutDefinition, start: Point, budget: Budget, given: ReadonlyMap<string, ReadonlyMap<string, string>>): PresNode {
+export function expand({ root, loops, levels }: LayoutDefinition, start: Point, budget: Budget, given: ReadonlyMap<string, ReadonlyMap<string, string>>): PresNode {
 	const build = (spec: NodeSpec, point: Point, parent: PresNode | undefined, depth: number): PresNode => {
 		budget.spend(20);
-		const node: PresNode = { name: spec.name, point, parent, children: [], spec, algorithm: NO_ALGORITHM, shape: NO_SHAPE, content: [], constraints: [], rules: [], variables: new Map(), label: '', standard: '' };
+		const node: PresNode = { name: spec.name, point, parent, children: [], spec, algorithm: NO_ALGORITHM, shape: NO_SHAPE, content: [], constraints: [], rules: [], variables: new Map(), label: '', standard: '', levels };
 		parent?.children.push(node);
 		run(spec.body, point, node, depth + 1);
 		node.label = labelOf(node, true);

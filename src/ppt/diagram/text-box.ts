@@ -53,15 +53,19 @@ export function textFrame(type: string, w: number, h: number, given: Given): Fra
 		case 'rightArrow':
 		case 'leftArrow': {
 			const [body, head] = [adjust(1, 0.5, 1), Math.min(w, ss * adjust(2, 0.5))];
-			const [side, end] = [(h * (1 - body)) / 2, head * (1 - body)];
+			const [side, end] = [(h * (1 - body)) / 2, head * body];
 			return type === 'rightArrow' ? inset(0, side, end, side) : inset(end, side, 0, side);
 		}
 		case 'downArrow':
 		case 'upArrow': {
 			const [body, head] = [adjust(1, 0.5, 1), Math.min(h, ss * adjust(2, 0.5))];
-			const [side, end] = [(w * (1 - body)) / 2, head * (1 - body)];
+			const [side, end] = [(w * (1 - body)) / 2, head * body];
 			return type === 'downArrow' ? inset(side, 0, side, end) : inset(side, end, side, 0);
 		}
+		case 'upArrowCallout':
+			return inset(0, h * (1 - adjust(4, 0.64977, 1)), 0, 0);
+		case 'downArrowCallout':
+			return inset(0, 0, 0, h * (1 - adjust(4, 0.64977, 1)));
 		case 'triangle': {
 			const top = adjust(1, 0.5, 1);
 			return { x: (w * top) / 2, y: h / 2, w: w / 2, h: h / 2 };
@@ -70,6 +74,22 @@ export function textFrame(type: string, w: number, h: number, given: Given): Fra
 			const side = ss * adjust(1, 0.25, w / 2 / ss);
 			return inset((((w / 3) * side) / (w / 2)), ((h / 3) * side) / (w / 2), ((w / 3) * side) / (w / 2), 0);
 		}
+		case 'hexagon': {
+			// The presets of ECMA-376 measure this frame in 24ths, by how pointed the sides are.
+			const most = w / 2 / ss;
+			const share = adjust(1, 0.25, most) / most;
+			const by = (share < 0.5 ? 2 + 4 * share : 4 + 3 * (2 * share - 1)) / 24;
+			return inset(w * by, h * by);
+		}
+		case 'flowChartManualOperation':
+			return inset(w / 5, 0);
+		case 'gear6':
+		case 'gear9': {
+			if (Math.abs(w - h) > ss * 0.01 || given.size) throw new Unlaid('Texts in gears that are not round are not laid out here');
+			return type === 'gear6' ? inset(w * 0.2518, h * 0.2533) : inset(w * 0.2011, h * 0.2342, w * 0.2011, h * 0.2518);
+		}
+		case 'nonIsoscelesTrapezoid':
+			return inset(ss * adjust(1, 0.25), 0, ss * adjust(2, 0.25), 0);
 		case 'pieWedge':
 			return inset(w * ROUND, h * ROUND, 0, 0);
 		case 'diamond':
@@ -93,10 +113,13 @@ export interface Paragraph {
 	/** Size that the text has of its own, in points. */
 	readonly size: number | undefined;
 	readonly bold: boolean;
+	/** Height of its lines in parts of a line, where it is not that of the layout. */
+	readonly lines?: number;
 }
 export interface TextRules {
 	readonly face: string;
 	readonly lineShare: number;
+	readonly childShare: number;
 	/** Space after a paragraph, in parts of a line. */
 	readonly after: number;
 	readonly afterChild: number;
@@ -104,8 +127,9 @@ export interface TextRules {
 /** Indent of a bullet, in points. */
 export const bulletIndent = (size: number): number => (size < 12 ? 4.5 : size < 16 ? 9 : size < 20 ? 13.5 : size < 28 ? 18 : 22.5);
 
+const DASHED = /(?=[^-–—])(?<=[^-–—][-–—]+)/;
 /** Lines of a text in a width, or undefined when a word is too long for it. */
-function lineCount(text: string, room: number, size: number, bold: boolean, face: string): number | undefined {
+export function lineCount(text: string, room: number, size: number, bold: boolean, face: string): number | undefined {
 	let lines = 1;
 	let used = 0;
 	const blank = textWidth(' ', size, bold, face);
@@ -115,25 +139,30 @@ function lineCount(text: string, room: number, size: number, bold: boolean, face
 			used = 0;
 		}
 		for (const word of part.split(' ')) {
-			const width = textWidth(word, size, bold, face);
-			if (width > room + 0.01) return undefined;
-			if (used && used + blank + width > room + 0.01) {
-				lines++;
-				used = width;
-			} else used += (used ? blank : 0) + width;
+			let gap = blank;
+			// A line may end after a hyphen or dash inside a word, and after no other sign.
+			for (const piece of word.split(DASHED)) {
+				const width = textWidth(piece, size, bold, face);
+				if (width > room - 0.01) return undefined;
+				if (used && used + gap + width > room - 0.01) {
+					lines++;
+					used = width;
+				} else used += (used ? gap : 0) + width;
+				gap = 0;
+			}
 		}
 	}
 	return lines;
 }
 /** Height that paragraphs take in a width, in points; infinite when a word does not fit. */
-export function heightOf(paragraphs: readonly Paragraph[], sizes: { readonly first: number; readonly below: number }, room: number, { face, lineShare, after, afterChild }: TextRules): number {
+export function heightOf(paragraphs: readonly Paragraph[], sizes: { readonly first: number; readonly below: number }, room: number, { face, lineShare, childShare, after, afterChild }: TextRules): number {
 	const line = lineHeight(face);
 	// Measured: a text in Aptos takes a little more than its lines, one in Calibri does not.
 	let height = /^aptos/i.test(face) ? 0.0066 * (sizes.first || 0) : 0;
-	paragraphs.forEach(({ text, level, size: own, bold }, i) => {
+	paragraphs.forEach(({ text, level, size: own, bold, lines: spacing }, i) => {
 		const size = own ?? (level ? sizes.below : sizes.first);
-		const lines = lineCount(text, room - level * (level ? bulletIndent(size) : 0), size, bold, face);
-		height += lines === undefined ? Infinity : lines * size * line * lineShare;
+		const count = lineCount(text, room - level * (level ? bulletIndent(size) : 0), size, bold, face);
+		height += count === undefined ? Infinity : count * size * line * (spacing ?? (level ? childShare : lineShare));
 		if (i < paragraphs.length - 1) height += size * line * (level ? afterChild : after);
 	});
 	return height;

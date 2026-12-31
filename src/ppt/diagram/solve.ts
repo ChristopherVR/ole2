@@ -35,6 +35,12 @@ export class Box {
 	/** The same for the box alone and not for what it holds. */
 	ownX = 1;
 	ownY = 1;
+	/** How much narrower and lower the contents became that go by the other direction, as they did not fit the room of the box. */
+	crossX = 1;
+	crossY = 1;
+	/** The same for what goes by the same direction of the box, whose own size stays. */
+	tightX = 1;
+	tightY = 1;
 	/** Size of a box with a fixed relation of width and height, within its frame. */
 	inner: { w: number; h: number } | undefined;
 	/** Room that the contents took up when the parent made them smaller. */
@@ -43,6 +49,8 @@ export class Box {
 	readonly plain = new Set<string>();
 	/** Values that go by the size of the parent. */
 	readonly tied = new Set<string>();
+	/** Adjustments of the shape that the layout of the parent gives, in parts of one. */
+	bent: ReadonlyMap<number, number> | undefined;
 	/** Which node set a value. */
 	readonly owners = new Map<string, Box>();
 	readonly depth: number;
@@ -74,7 +82,16 @@ export class Box {
 		order.push(this);
 		this.depth = parent ? parent.depth + 1 : 0;
 		this.children = node.children.map((item) => new Box(item, this, order));
-		this.lines = node.constraints.map((constraint) => ({ owner: this, constraint, targets: targetsOf(this, constraint.target), source: constraint.refType ? targetsOf(this, constraint.source)[0] : undefined, group: { grown: new Map() } }));
+		// What is said about shapes that are not there still counts for those that go by them.
+		const said = new Map(node.constraints.filter(({ refType, value, operator }) => (refType || value) && (operator === 'none' || operator === 'equ')).map((item) => [`${item.type} ${keyOf(item.target)}`, item]));
+		const through = (item: Constraint, depth = 0): { constraint: Constraint; source: Box | undefined } => {
+			const source = item.refType ? targetsOf(this, item.source)[0] : undefined;
+			const next = item.refType && !source && depth < 4 ? said.get(`${item.refType} ${keyOf(item.source)}`) : undefined;
+			if (!next || next === item) return { constraint: item, source };
+			const { constraint: { refType, source: from, factor, value }, source: other } = through(next, depth + 1);
+			return { constraint: { ...item, refType, source: from, factor: item.factor * factor, value: value * item.factor }, source: other };
+		};
+		this.lines = node.constraints.map((given) => ({ owner: this, given, ...through(given), targets: targetsOf(this, given.target), group: { grown: new Map() } }));
 	}
 	get type(): string {
 		return this.node.algorithm.type;
@@ -83,15 +100,22 @@ export class Box {
 	get turn(): number {
 		return (((this.rotation + this.node.shape.rotation) % 360) + 360) % 360;
 	}
+	get adjustments(): ReadonlyMap<number, number> {
+		return this.bent ?? this.node.shape.adjustments;
+	}
 	param(name: string, standard: string): string {
 		return this.node.algorithm.params.get(name) ?? standard;
 	}
 }
 interface Group {
 	readonly grown: Map<string, number>;
+	/** Size of the source before a list made its boxes smaller. */
+	before?: number;
 }
 interface Line {
 	readonly owner: Box;
+	/** The constraint of the definition, and what it comes to when it names a shape that is not there. */
+	readonly given: Constraint;
 	readonly constraint: Constraint;
 	readonly targets: readonly Box[];
 	readonly source: Box | undefined;
@@ -112,12 +136,21 @@ function unite(boxes: readonly Box[], type: string): void {
 }
 /** Find the fonts that PowerPoint makes smaller together: those that one constraint compares, on either side of it. */
 export function uniteFonts(root: Box): void {
-	for (const box of root.order) for (const { constraint: { type, refType, operator, factor, source }, targets } of box.lines) {
-		if (!isFont(type) || operator === 'none' || operator === 'gte') continue;
-		if (operator === 'equ' && refType === type && factor === 1) unite([...targets, ...targetsOf(box, source)], type);
-		else {
-			unite(targets, type);
-			if (operator === 'lte' && refType === type) unite(targetsOf(box, source), type);
+	for (const box of root.order) {
+		/** Boxes that go by a font that no shape has. */
+		const absent = new Map<string, Box>();
+		for (const { given: { type, refType, operator, factor, source }, targets } of box.lines) {
+			if (!isFont(type) || operator === 'none' || operator === 'gte') continue;
+			if (operator === 'equ' && refType === type && factor === 1) {
+				const same = targetsOf(box, source);
+				const key = `${type} ${keyOf(source)}`;
+				const other = same.length ? undefined : absent.get(key);
+				if (!same.length && targets[0]) absent.set(key, targets[0]);
+				unite([...targets, ...same, ...(other ? [other] : [])], type);
+			} else {
+				unite(targets, type);
+				if (operator === 'lte' && refType === type) unite(targetsOf(box, source), type);
+			}
 		}
 	}
 }
@@ -126,6 +159,7 @@ interface FontCap {
 	/** Most that rules leave of the font. */
 	most: number;
 }
+const keyOf = ({ relation, name, points }: Selector): string => `${relation}:${name}:${points}`;
 export function targetsOf(box: Box, { relation, name, points }: Selector): Box[] {
 	if (relation === 'self') return [box];
 	const fits = ({ node }: Box): boolean => {
@@ -160,6 +194,15 @@ function shrunk(box: Box, type: string, owner: Box | undefined, level: Box, from
 	for (let up = box.parent; up && up.depth > (owner?.depth ?? -1); up = up.parent) if (up.depth <= level.depth || up.depth >= from) factor *= up[side];
 	return factor;
 }
+/** How much smaller the lists between a box and one far above became, for a size that the box takes from a value given there. */
+function between(box: Box, type: 'w' | 'h', owner: Box | undefined): number {
+	let factor = 1;
+	for (let up = box.parent; up && owner && up.depth > owner.depth; up = up.parent) factor *= up.type === 'lin' ? (type === 'w' ? up.fitX : up.fitY) : 1;
+	return factor;
+}
+function hasGrown({ source, constraint: { refType } }: Line): boolean {
+	return source !== undefined && refType !== undefined && (source.groups.get(refType)?.grown.get(refType) ?? source.grown.get(refType) ?? 1) > 1;
+}
 /** Value of a box as another node sees it, from other values where it has none of its own. */
 export function valueOf(box: Box, type: string, level = box.parent ?? box, from = Infinity): number | undefined {
 	if (type === 'w' || type === 'h') {
@@ -173,8 +216,8 @@ export function frameOf(box: Box, type: string, level: Box, from = Infinity): nu
 	let [least, most] = [-Infinity, Infinity];
 	for (const [{ owner }, limit] of box.least.get(type) ?? []) least = Math.max(least, limit * shrunk(box, type, owner, level, from));
 	for (const [{ owner }, limit] of box.most.get(type) ?? []) most = Math.min(most, limit * shrunk(box, type, owner, level, from));
-	// PowerPoint does not heed two bounds that leave nothing to choose.
-	const bounded = value === undefined || least >= most ? value : Math.max(least, Math.min(most, value));
+	// PowerPoint heeds two bounds that leave nothing to choose only once the size that they go by has grown.
+	const bounded = value === undefined || least > most || (least === most && ![...(box.least.get(type)?.keys() ?? [])].some(hasGrown)) ? value : Math.max(least, Math.min(most, value));
 	if (bounded === undefined || !box.square || (type !== 'w' && type !== 'h')) return bounded;
 	box.square = false;
 	const other = frameOf(box, type === 'w' ? 'h' : 'w', level, from)!;
@@ -219,9 +262,10 @@ function basicValue(box: Box, type: string, level: Box, from = Infinity): number
 		case 'ctrY':
 			return near('t') + size('h') / 2;
 		case 'primFontSz':
-			return capped(box, type, ruled(box) ? 65 : 36);
+			// A font that only has a limit starts as one without a rule.
+			return capped(box, type, 36);
 		case 'secFontSz':
-			return capped(box, type, Math.max(5, Math.round(valueOf(box, 'primFontSz')! * 0.78)));
+			return capped(box, type, Math.max(1, Math.round(valueOf(box, 'primFontSz')! * 0.78)));
 		case 'lMarg':
 		case 'rMarg':
 		case 'tMarg':
@@ -262,6 +306,16 @@ export function evaluate(root: Box, w: number, h: number, budget: Budget): void 
 		for (const box of root.order) evaluateOwn(box, root, budget);
 	}
 }
+/** A size from deep in a list as its boxes were before the list made them smaller, for they become so together. */
+function together(line: Line, box: Box, target: Box, added: number): number {
+	const [source, type] = [line.source!, line.constraint.refType!];
+	const from = apart(source, target, box);
+	if (from !== Infinity || (type !== 'w' && type !== 'h')) return outside(source, type, box, from, added);
+	let small = false;
+	for (let up = source.parent; up && up !== box; up = up.parent) small ||= up.fitX < 1 || up.fitY < 1;
+	const value = small ? line.group.before : undefined;
+	return value ?? (line.group.before = outside(source, type, box, from, added));
+}
 /** Carry the constraints of a box and all below it out again. */
 export function evaluateBelow(box: Box, root: Box, budget: Budget): void {
 	const walk = (from: Box): void => {
@@ -271,6 +325,8 @@ export function evaluateBelow(box: Box, root: Box, budget: Budget): void {
 	walk(box);
 	walk(box);
 }
+const ACROSS: ReadonlySet<string> = new Set(['w', 'l', 'r', 'ctrX']);
+const DOWN: ReadonlySet<string> = new Set(['h', 't', 'b', 'ctrY']);
 const FREE: ReadonlySet<string> = new Set(['w', 'h', 'sp', 'sibSp']);
 /** A size, or the room between boxes, as another part of the graphic sees it. */
 function outside(box: Box, type: string, level: Box, from: number, added: number): number {
@@ -279,6 +335,18 @@ function outside(box: Box, type: string, level: Box, from: number, added: number
 	let factor = 1;
 	for (let up: Box | undefined = box; up && up.depth >= from; up = up.parent) factor *= up.fitY;
 	return value * factor;
+}
+function squeezed(box: Box, type: string, refType: string | undefined, own: boolean): number {
+	if (!refType) return 1;
+	if (ACROSS.has(type)) return DOWN.has(refType) ? box.crossX : own && ACROSS.has(refType) ? box.tightX : 1;
+	if (DOWN.has(type)) return ACROSS.has(refType) ? box.crossY : own && DOWN.has(refType) ? box.tightY : 1;
+	return 1;
+}
+/** How much smaller the containers of a box have made what it holds: a size in millimetres shrinks with the rest. */
+export function zoomed(box: Box, type: 'w' | 'h'): number {
+	let factor = 1;
+	for (let up: Box | undefined = box; up; up = up.parent) factor *= type === 'w' ? up.fitX : up.fitY;
+	return factor;
 }
 /** Depth from which a box is in another part of the graphic than a second one. */
 function apart(box: Box, other: Box, level: Box): number {
@@ -290,6 +358,15 @@ function apart(box: Box, other: Box, level: Box): number {
 	// Boxes of a list become smaller together, so that nothing changes between them.
 	return a.type === 'composite' ? a.depth + 2 : Infinity;
 }
+/** Give a node a value that its layout found, and hand it on by the constraints of `owner` that refer to it. */
+export function carryOut(box: Box, type: string, value: number, budget: Budget, owner = box): void {
+	box.values.set(type, value);
+	for (const { constraint, targets, source } of owner.lines) {
+		if (source !== box || constraint.refType !== type || constraint.operator === 'gte' || constraint.operator === 'lte') continue;
+		budget.spend(targets.length + 1);
+		for (const target of targets) if (target !== box) target.values.set(constraint.type, value * constraint.factor);
+	}
+}
 /** Carry the constraints of one node out. */
 export function evaluateOwn(box: Box, root: Box, budget: Budget): void {
 	keepRatio(box);
@@ -297,6 +374,8 @@ export function evaluateOwn(box: Box, root: Box, budget: Budget): void {
 		const { constraint: { type, refType, factor, value: fixed, operator }, targets, source, group } = line;
 		budget.spend(targets.length + 1);
 		const own = source === box && targets[0] === box && (refType === 'w' || refType === 'h');
+		// A side that follows the other one of the same shape goes by what that is without it.
+		if (source && targets.length === 1 && targets[0] === source && operator === 'equ' && factor === 1) source.square = false;
 		const base = refType ? source && (own ? frameOf(box, refType, box) : valueOf(source, refType, box)) : fixed;
 		if (base === undefined) continue;
 		const free = refType !== undefined && FREE.has(refType) && source !== box && source!.parent !== box;
@@ -304,22 +383,38 @@ export function evaluateOwn(box: Box, root: Box, budget: Budget): void {
 		const added = refType === 'w' || refType === 'h' ? (source!.values.get(`${refType}Off`) ?? 0) : 0;
 		const plain = refType ? (base - added) * factor : base;
 		for (const target of targets) {
-			const value = free ? outside(source!, refType, box, apart(source!, target, box), added) * factor : plain;
+			const value = free ? together(line, box, target, added) * factor : (!refType || (box.parent?.type === 'cycle' && /^user[A-Z]$/.test(refType))) && (target !== box || box.type !== 'conn') && (type === 'w' || type === 'h') ? plain * zoomed(box, type) : target === box ? (source === box && refType && /^user[A-Z]$/.test(refType) && (type === 'w' || type === 'h') ? plain * between(box, type, box.owners.get(refType)) : plain) : plain * squeezed(box, type, refType, source === box);
 			if (target === root && (type === 'w' || type === 'h')) continue;
 			if (operator === 'equ') {
 				if (!isFont(type)) target.groups.set(type, group);
-				if (source === target && refType !== type && 'wh'.includes(type) && 'wh'.includes(refType ?? '-') && factor === 1) target.square = true;
+				if (source === target && refType !== type && 'wh'.includes(type) && 'wh'.includes(refType ?? '-') && factor === 1) target.square = !target.node.algorithm.params.has('ar');
 			}
 			// Nothing changes no value that is there.
-			if (!refType && !fixed && operator !== 'lte' && operator !== 'gte' && !type.endsWith('Marg') && (operator === 'equ' || isFont(type) || (target === box && target.values.has(type)))) continue;
+			if (!refType && !fixed && operator !== 'lte' && operator !== 'gte' && !type.endsWith('Marg') && (operator === 'equ' || isFont(type) || (target === box && (target.values.has(type) || type === 'h')))) continue;
 			// What the nodes around a node say about it goes before what it says itself.
 			if (target === box && operator === 'none' && !isFont(type) && target.values.has(type) && target.owners.get(type) !== box) continue;
 			if (operator === 'equ') target.fixed.add(type);
 			else if (operator === 'none' && target.fixed.has(type)) continue;
 			if (operator === 'none' || operator === 'equ') target.factors.set(type, factor);
 			if (operator === 'gte' || operator === 'lte') {
+				// A side that is no more than one that follows it is not bound by that.
+				if (own && operator === 'lte' && refType !== type && box.lines.some(({ constraint: other, targets: [first] }) => first === box && other.type === refType && other.refType === type && other.operator === 'none' && other.factor * factor >= 1)) continue;
+				// A side that is at least a share of the other one makes that smaller, and does not grow itself.
+				if (operator === 'gte' && source === target && target !== box && factor > 0 && ((type === 'h' && refType === 'w') || (type === 'w' && refType === 'h'))) {
+					const side = target.values.get(type);
+					if (side !== undefined && target.values.has(refType)) {
+						if (!target.most.has(refType)) target.most.set(refType, new Map());
+						target.most.get(refType)!.set(line, side / factor);
+					}
+					continue;
+				}
 				const bounds = operator === 'gte' ? target.least : target.most;
 				if (!bounds.has(type)) bounds.set(type, new Map());
+				if (operator === 'lte' && isFont(type) && refType && isFont(refType) && factor < 1) {
+					// A share of another font binds once that font became smaller, in whole points.
+					bounds.get(type)!.set(line, base < (source?.values.get(refType) ?? 0) ? Math.round(value) : Infinity);
+					continue;
+				}
 				bounds.get(type)!.set(line, value);
 			} else {
 				target.values.set(type, value);

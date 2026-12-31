@@ -6,6 +6,7 @@
  */
 
 import { attribute, child, childrenNamed, elements, type XmlElement } from '../ooxml/xml.js';
+import { extraFormat, extraLevels } from './extras.js';
 
 /** The graphic cannot be laid out here. */
 export class Unlaid extends Error {
@@ -57,6 +58,8 @@ export interface ShapeSpec {
 	/** Whether the shape is a place for a picture. */
 	readonly picture: boolean;
 	readonly adjustments: ReadonlyMap<number, number>;
+	/** Fill, line and effects that the layout gives the shape itself (`dgm1612:spPr`). */
+	readonly format: readonly XmlElement[];
 }
 export interface Algorithm {
 	readonly type: string;
@@ -98,6 +101,8 @@ export interface LayoutDefinition {
 	readonly root: NodeSpec;
 	/** Loops by name, for those that repeat another one. */
 	readonly loops: ReadonlyMap<string, Loop>;
+	/** Formats of paragraphs by the level of their node (`dgm1612:lstStyle`), from 1 on. */
+	readonly levels: ReadonlyMap<number, XmlElement>;
 }
 
 const flag = (node: XmlElement, name: string, standard: boolean): boolean => {
@@ -147,8 +152,11 @@ const rule = (node: XmlElement): Rule => ({
 	factor: real(attribute(node, 'fact'), NaN),
 	max: real(attribute(node, 'max'), NaN),
 });
-function shape(node: XmlElement): ShapeSpec {
+/** Elements that later versions put into the extensions of an element. */
+const extension = (node: XmlElement, name: string): XmlElement[] => childrenNamed(child(node, 'dgm:extLst') ?? node, 'a:ext').flatMap((item) => childrenNamed(item, name));
+function shape(node: XmlElement, standard: readonly XmlElement[]): ShapeSpec {
 	const adjustments = new Map<number, number>();
+	const format = extension(node, 'dgm1612:spPr').flatMap(elements).map(checked);
 	for (const item of childrenNamed(child(node, 'dgm:adjLst') ?? node, 'dgm:adj')) adjustments.set(Number(attribute(item, 'idx')), Number(attribute(item, 'val')));
 	return {
 		type: attribute(node, 'type') ?? 'none',
@@ -157,17 +165,19 @@ function shape(node: XmlElement): ShapeSpec {
 		hidden: flag(node, 'hideGeom', false),
 		picture: flag(node, 'blipPhldr', false),
 		adjustments,
+		format: format.length ? format : standard,
 	};
 }
 
 export function readLayout(root: XmlElement): LayoutDefinition {
+	const id = attribute(root, 'uniqueId') ?? '';
 	const loops = new Map<string, Loop>();
-	const body = (owner: XmlElement): Item[] => elements(owner).flatMap((node): Item[] => {
+	const body = (owner: XmlElement, of: string): Item[] => elements(owner).flatMap((node): Item[] => {
 		switch (node.name) {
 			case 'dgm:layoutNode':
 				return [layoutNode(node)];
 			case 'dgm:forEach': {
-				const loop: Loop = { kind: 'forEach', ref: attribute(node, 'ref') ?? '', steps: axisSteps(node), body: body(node) };
+				const loop: Loop = { kind: 'forEach', ref: attribute(node, 'ref') ?? '', steps: axisSteps(node), body: body(node, of) };
 				const name = attribute(node, 'name');
 				if (name && !loop.ref) loops.set(name, loop);
 				return [loop];
@@ -175,12 +185,12 @@ export function readLayout(root: XmlElement): LayoutDefinition {
 			case 'dgm:choose':
 				return [{ kind: 'choose', options: elements(node).filter((item) => item.name === 'dgm:if' || item.name === 'dgm:else').map((item) => ({
 					test: item.name === 'dgm:else' ? undefined : { steps: axisSteps(item), func: attribute(item, 'func') ?? '', argument: attribute(item, 'arg') ?? '', operator: attribute(item, 'op') ?? '', value: attribute(item, 'val') ?? '' },
-					body: body(item),
+					body: body(item, of),
 				})) }];
 			case 'dgm:alg':
 				return [{ kind: 'algorithm', algorithm: { type: attribute(node, 'type') ?? '', params: new Map(childrenNamed(node, 'dgm:param').map((item) => [attribute(item, 'type') ?? '', attribute(item, 'val') ?? ''])) } }];
 			case 'dgm:shape':
-				return [{ kind: 'shape', shape: shape(node) }];
+				return [{ kind: 'shape', shape: shape(node, extraFormat(id, of)) }];
 			case 'dgm:presOf':
 				return [{ kind: 'content', steps: axisSteps(node) }];
 			case 'dgm:constrLst':
@@ -193,10 +203,24 @@ export function readLayout(root: XmlElement): LayoutDefinition {
 				return [];
 		}
 	});
-	const layoutNode = (node: XmlElement): NodeSpec => ({ kind: 'node', name: attribute(node, 'name') ?? '', label: attribute(node, 'styleLbl') ?? '', topFirst: attribute(node, 'chOrder') === 't', moveWith: attribute(node, 'moveWith') ?? '', body: body(node) });
+	const layoutNode = (node: XmlElement): NodeSpec => ({ kind: 'node', name: attribute(node, 'name') ?? '', label: attribute(node, 'styleLbl') ?? '', topFirst: attribute(node, 'chOrder') === 't', moveWith: attribute(node, 'moveWith') ?? '', body: body(node, attribute(node, 'name') ?? '') });
 	const top = child(root, 'dgm:layoutNode');
 	if (!top) throw new Unlaid('Layout definition has no layout node');
-	return { root: layoutNode(top), loops };
+	const levels = new Map(extension(root, 'dgm1612:lstStyle').flatMap(elements).flatMap((item) => {
+		const level = /^a:lvl([1-9])pPr$/.exec(item.name)?.[1];
+		return level ? [[Number(level), checked(item)] as const] : [];
+	}));
+	return { root: layoutNode(top), loops, levels: levels.size ? levels : extraLevels(id) };
+}
+/** A format of the layout goes into the drawing as it is, so its values have to be ones that can stand there. A picture would be one of another part. */
+function checked(item: XmlElement): XmlElement {
+	if (/^a:(?:blip|blipFill|buBlip)$/.test(item.name)) throw new Unlaid('Layout has a format with a picture');
+	for (const [, name, value] of item.head.matchAll(/\s([\w:]+)\s*=\s*["']([^"']*)["']/g)) {
+		const isGood = name === 'b' || name === 'i' ? /^(?:[01]|true|false)$/.test(value!) : name === 'typeface' || name!.startsWith('xmlns') || (/^-?\w{1,64}$/.test(value!) && !/^-?(?:NaN|INF|Infinity)$/i.test(value!));
+		if (!isGood) throw new Unlaid(`Layout has a format with the unknown value ${value!.slice(0, 40)}`);
+	}
+	elements(item).forEach(checked);
+	return item;
 }
 /** Values that a variable has when it is named without one. */
 const STANDARD: Readonly<Record<string, string>> = { orgChart: '0', chMax: '-1', chPref: '-1', bulletEnabled: '0', dir: 'norm', hierBranch: 'std', animOne: 'one', animLvl: 'none', resizeHandles: 'rel' };

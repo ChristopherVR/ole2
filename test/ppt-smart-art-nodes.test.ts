@@ -153,7 +153,7 @@ describe('nodes of SmartArt', () => {
 		art.addNode('One more', { after: art.nodes[0]!.id });
 		document.getBytes();
 		expect(reasons).toEqual([]);
-		art.setLayout('urn:microsoft.com/office/officeart/2005/8/layout/gear1');
+		art.setLayout('urn:microsoft.com/office/officeart/2005/8/layout/radial2');
 		document.getBytes();
 		expect(reasons).toEqual(['SmartArt has to be laid out again: Layout is not laid out here as PowerPoint does']);
 	});

@@ -69,11 +69,11 @@ describe('charts, linked media and SmartArt of a new presentation', () => {
 		const BASE = 'urn:microsoft.com/office/officeart/2005/8/';
 		const art = { kind: 'smartArt', anchor: at(30, 40, 700, 260), layout: `${BASE}layout/cycle2`, nodes: [{ text: 'Start here' }, { text: 'And end over there' }] } as const;
 		const reasons: string[] = [];
-		const prepared = preparePptDeck({ ...deck({ ...art, name: 'Ring' }, { ...art, name: 'Gears', layout: `${BASE}layout/gear1` }, { kind: 'group', name: 'Both', anchor: at(0, 320, 300, 200), children: [{ ...art, name: 'Inner', anchor: at(0, 320, 300, 200), layout: `${BASE}layout/process1`, style: `${BASE}quickstyle/simple5`, colors: `${BASE}colors/accent2_2` }] }), masters: [{ roundTrip: { placeholders: [], schemeColors: ['1E8E00', '373C3B', 'CFB1EC', 'B1B598', 'ACA8CA', '96A2DF', '263DEC', '711DD1'] } }] }, { fallbackPicture: ({ name, reason }) => { reasons.push(`${name}: ${reason}`); return undefined; } });
+		const prepared = preparePptDeck({ ...deck({ ...art, name: 'Ring' }, { ...art, name: 'Radial', layout: `${BASE}layout/radial2` }, { kind: 'group', name: 'Both', anchor: at(0, 320, 300, 200), children: [{ ...art, name: 'Inner', anchor: at(0, 320, 300, 200), layout: `${BASE}layout/process1`, style: `${BASE}quickstyle/simple5`, colors: `${BASE}colors/accent2_2` }] }), masters: [{ roundTrip: { placeholders: [], schemeColors: ['1E8E00', '373C3B', 'CFB1EC', 'B1B598', 'ACA8CA', '96A2DF', '263DEC', '711DD1'] } }] }, { fallbackPicture: ({ name, reason }) => { reasons.push(`${name}: ${reason}`); return undefined; } });
 		const document = parsePpt(await writePptFile(prepared), { ooxmlMirror: 'update' });
-		expect(reasons).toEqual(['Gears: SmartArt has to be laid out again: Layout is not laid out here as PowerPoint does']);
+		expect(reasons).toEqual(['Radial: SmartArt has to be laid out again: Layout is not laid out here as PowerPoint does']);
 		const found = shapesOf(document).filter((shape) => shape.smartArt);
-		expect(found.map(({ name, smartArt }) => [name, smartArt!.layout.split('/').pop(), smartArt!.nodes.map(({ text }) => text)])).toEqual([['Ring', 'cycle2', ['Start here', 'And end over there']], ['Gears', 'gear1', ['Start here', 'And end over there']], ['Inner', 'process1', ['Start here', 'And end over there']]]);
+		expect(found.map(({ name, smartArt }) => [name, smartArt!.layout.split('/').pop(), smartArt!.nodes.map(({ text }) => text)])).toEqual([['Ring', 'cycle2', ['Start here', 'And end over there']], ['Radial', 'radial2', ['Start here', 'And end over there']], ['Inner', 'process1', ['Start here', 'And end over there']]]);
 		expect(found[0]!.bounds).toEqual(units(30, 40, 700, 260));
 		const zip = new ZipPackage(found[0]!.ooxmlCopy!.data);
 		const places = [...new TextDecoder().decode(zip.read('drs/diagrams/drawing1.xml')).matchAll(/<a:xfrm[^>]*><a:off x="(-?\d+)" y="(-?\d+)"\/><a:ext cx="(\d+)" cy="(\d+)"/g)].map((item) => item.slice(1).map(Number));

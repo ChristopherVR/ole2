@@ -196,7 +196,8 @@ export function holds({ steps, func, argument, operator, value }: Condition, at:
 		return compare(operator, Number(now), Number(value));
 	}
 	const found = follow(at, steps, budget);
-	const own = found[0];
+	// Of all points of a longer way the last one counts.
+	const own = steps.length > 1 ? found.at(-1) : found[0];
 	const position = (): { before: number; all: number } => {
 		if (!own?.parent) return { before: 1, all: 1 };
 		const siblings = own.parent.below.filter((item) => item.type === own.type || (isNode(item) && isNode(own)));

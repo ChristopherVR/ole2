@@ -6,12 +6,12 @@
  */
 
 import type { Budget } from './data.js';
-import { endPoints, endsOf, leave, linkOf, type Spot } from './connect.js';
+import { curveOf, endPoints, endsOf, isCurve, leave, linkOf, ringOf, type Spot } from './connect.js';
 import { Unlaid, type Rule } from './definition.js';
 import type { PresNode } from './expand.js';
 import { containersOf, growTree, leavesOf } from './hierarchy.js';
-import { Box, evaluate, evaluateBelow, evaluateOwn, frameOf, MM, targetsOf, uniteFonts, valueOf } from './solve.js';
-import { heightOf, textFrame, type Frame, type Paragraph } from './text-box.js';
+import { Box, carryOut, evaluate, evaluateBelow, evaluateOwn, frameOf, MM, targetsOf, uniteFonts, valueOf, zoomed } from './solve.js';
+import { bulletIndent, heightOf, lineCount, textFrame, type Frame, type Paragraph } from './text-box.js';
 
 export interface Settings {
 	readonly face: string;
@@ -37,7 +37,7 @@ function shrink(fits: (factor: number) => boolean): number {
 	return low;
 }
 /** Smallest factor up to a limit with which something fits, in five steps; the limit when nothing does. */
-function grow(limit: number, fits: (factor: number) => boolean): number {
+function grow(limit: number, fits: (factor: number) => boolean, nearly?: (factor: number) => boolean): number {
 	if (fits(1)) return 1;
 	let [low, high] = [1, limit];
 	if (limit === Infinity) {
@@ -45,7 +45,12 @@ function grow(limit: number, fits: (factor: number) => boolean): number {
 			low = high;
 			if (high > 1e4) return high;
 		}
-	} else if (limit <= 1 || !fits(limit)) return Math.max(1, limit);
+	} else if (limit <= 1) return 1;
+	else if (!fits(limit)) {
+		if (!nearly || nearly(1)) return nearly ? 1 : limit;
+		if (!nearly(limit)) return limit;
+		fits = nearly;
+	}
 	for (let i = 0; i < 5; i++) {
 		const middle = (low + high) / 2;
 		if (fits(middle)) high = middle;
@@ -54,9 +59,20 @@ function grow(limit: number, fits: (factor: number) => boolean): number {
 	return high;
 }
 
+/** Largest factor from a least one up to 1 with which something fits, in five steps; the least one when nothing does. */
+function approach(least: number, fits: (factor: number) => boolean): number {
+	let [low, high] = [least, 1];
+	for (let i = 0; i < 5; i++) {
+		const middle = (low + high) / 2;
+		if (fits(middle)) low = middle;
+		else high = middle;
+	}
+	return low;
+}
 /** Frame around boxes; undefined when none of them takes room up. */
+const sized = (values: ReadonlyMap<string, number>, size: string, near: string, far: string): boolean => values.has(size) || (values.has(near) && values.has(far));
 function around(boxes: readonly Box[]): Frame | undefined {
-	const frames = boxes.filter((next) => next.w && next.h && (next.type === 'sp' ? next.node.shape.type !== 'none' || next.children.length > 0 || (next.values.has('w') && next.values.has('h')) : next.type !== 'composite' || next.extent)).map((next) => (next.extent ? { x: next.x + next.extent.x, y: next.y + next.extent.y, w: next.extent.w, h: next.extent.h } : next));
+	const frames = boxes.filter((next) => (next.type === 'conn' ? next.w || next.h : next.w && next.h) && (next.type === 'sp' ? next.node.shape.type !== 'none' || next.children.length > 0 || sized(next.values, 'w', 'l', 'r') === sized(next.values, 'h', 't', 'b') : next.type !== 'composite' || next.extent)).map((next) => (next.extent ? { x: next.x + next.extent.x, y: next.y + next.extent.y, w: next.extent.w, h: next.extent.h } : next));
 	if (!frames.length) return undefined;
 	const [x, y] = [Math.min(...frames.map((item) => item.x)), Math.min(...frames.map((item) => item.y))];
 	return { x, y, w: Math.max(...frames.map((item) => item.x + item.w)) - x, h: Math.max(...frames.map((item) => item.y + item.h)) - y };
@@ -71,12 +87,27 @@ export const turnsText = (box: Box): boolean => {
 	const kind = box.param('autoTxRot', 'upr');
 	return kind === 'none' || (kind === 'grav' && box.turn > 0 && box.turn < 360);
 };
+/** Size of a shape in a box of a size: what is turned is as large as the box can hold. */
+function turnedSize({ turn, node: { shape } }: Box, w: number, h: number): readonly [number, number] {
+	if (shape.rotation % 180 === 0 || shape.type === 'none') return [w, h];
+	const [cos, sin] = [Math.abs(Math.cos((turn * Math.PI) / 180)), Math.abs(Math.sin((turn * Math.PI) / 180))];
+	const less = Math.min(w, h) / 2;
+	// In a long and narrow box it touches the long sides only.
+	if (less * 2 <= 2 * sin * cos * Math.max(w, h) + near) return [less / (w >= h ? sin : cos), less / (w >= h ? cos : sin)];
+	return [(w * cos - h * sin) / (cos * cos - sin * sin), (h * cos - w * sin) / (cos * cos - sin * sin)];
+}
+/** Size of the shape that the text of a box is in. A quarter turn is left to the text. */
+function roomOf(box: Box, w: number, h: number): readonly [number, number] {
+	if (box.node.shape.rotation % 90 === 0) return [w, h];
+	const [wide, high] = turnedSize(box, w, h);
+	return isSide(box.turn) && turnsText(box) ? [high, wide] : [wide, high];
+}
 /** Frame of the text in a box of a size, as the text sees it. */
 export function textPlace(box: Box, w: number, h: number): Frame {
 	const { shape } = box.node;
 	const turn = box.turn;
 	const side = isSide(turn);
-	const frame = side ? textFrame(shape.type, h, w, shape.adjustments) : textFrame(shape.type, w, h, shape.adjustments);
+	const frame = side ? textFrame(shape.type, h, w, box.adjustments) : textFrame(shape.type, w, h, box.adjustments);
 	if (turnsText(box) || !turn) return frame;
 	if (!side) return turn > 90 && turn < 270 ? { ...frame, x: w - frame.x - frame.w, y: h - frame.y - frame.h } : frame;
 	// The text stands upright in a shape that lies on its side.
@@ -89,6 +120,8 @@ export class Arranger {
 	#again = false;
 	/** Set when a box took others with it that have to be as large. */
 	#grew = false;
+	/** Growth of widths that made a row too long; `free` when the row had room for it. */
+	readonly #widths = new Map<Map<string, number>, { readonly by: number; readonly list: boolean; free: boolean }>();
 	constructor(readonly root: Box, readonly width: number, readonly height: number, readonly settings: Settings) {
 		for (const box of root.order) if (box.type === 'tx') box.paragraphs = settings.paragraphs(box.node);
 		uniteFonts(root);
@@ -100,10 +133,13 @@ export class Arranger {
 				box.grown.clear();
 				box.slot = undefined;
 				box.spread = 1;
-				box.zoom = box.fitX = box.fitY = box.ownX = box.ownY = 1;
+				box.zoom = box.fitX = box.fitY = box.ownX = box.ownY = box.crossX = box.crossY = box.tightX = box.tightY = 1;
 				box.extent = undefined;
 				box.shares.clear();
-				for (const { group } of box.lines) group.grown.clear();
+				for (const { group } of box.lines) {
+					group.grown.clear();
+					group.before = undefined;
+				}
 			}
 			evaluate(this.root, this.width, this.height, this.settings.budget);
 			this.#size(this.root);
@@ -117,7 +153,27 @@ export class Arranger {
 	#connect(): void {
 		const conns = this.root.order.filter((box) => box.type === 'conn');
 		if (!conns.length) return;
-		const spots = new Map<Box, Spot>(spotsOf(this.root).map(({ box, ...spot }) => [box, spot]));
+		const spots = new Map<Box, Spot>(spotsOf(this.root).map(({ box, ...spot }) => {
+			// A list counts for an arrow as what is in it.
+			const { type, extent, zoom } = box;
+			return [box, extent && type === 'lin' ? { x: spot.x + extent.x * spot.scale * zoom, y: spot.y + extent.y * spot.scale * zoom, w: extent.w * spot.scale * zoom, h: extent.h * spot.scale * zoom, scale: spot.scale } : spot];
+		}));
+		// Curves around a cycle follow the circle that its shapes are on.
+		for (const cycle of new Set(conns.filter(isCurve).map((conn) => conn.parent))) {
+			if (cycle?.type !== 'cycle') continue;
+			this.settings.budget.spend(cycle.children.length + 10);
+			const ring = ringOf(cycle, spots);
+			if (ring) carryOut(cycle, 'diam', (ring.radius * 2) / spots.get(cycle)!.scale, this.settings.budget);
+		}
+		/** The least distance of connectors that the layout makes equally long. */
+		const equal = new Map<unknown, number>();
+		const lengthOf = ({ points: [[x, y], [toX, toY]] }: ReturnType<typeof endPoints>): number => Math.hypot(toX - x, toY - y);
+		for (const conn of conns) {
+			this.settings.budget.spend(5);
+			const group = conn.groups.get('connDist');
+			const ends = group && !isCurve(conn) ? endsOf(conn) : undefined;
+			if (ends) equal.set(group, Math.min(equal.get(group) ?? Infinity, lengthOf(endPoints(conn, ends, spots))));
+		}
 		for (const conn of conns) {
 			this.settings.budget.spend(10);
 			conn.link = undefined;
@@ -126,14 +182,20 @@ export class Arranger {
 			const { scale } = spots.get(conn)!;
 			const run = endPoints(conn, ends, spots);
 			const { points } = run;
-			const length = Math.hypot(points[1][0] - points[0][0], points[1][1] - points[0][1]);
+			const whole = lengthOf(run);
+			const length = equal.get(conn.groups.get('connDist')) ?? whole;
 			conn.values.set('connDist', length / scale);
 			evaluateOwn(conn, this.root, this.settings.budget);
 			conn.values.set('connDist', length / scale);
 			evaluateOwn(conn, this.root, this.settings.budget);
 			const of = (type: string, share = 0): number => (conn.values.get(type) ?? (length / scale) * share) * scale;
 			const arrow = conn.param('dim', '2D') === '2D';
-			conn.link = linkOf(conn, run, [of('begPad', arrow ? 0.22 : 0), of('endPad', arrow ? 0.25 : 0)], this.#thickness(conn, points) * scale, conn.values.has('bendDist') ? of('bendDist') * (conn.parent?.spread ?? 1) : undefined);
+			const pads = [of('begPad', arrow ? 0.22 : 0) + (whole - length) / 2, of('endPad', arrow ? 0.25 : 0) + (whole - length) / 2] as const;
+			if (isCurve(conn)) {
+				const size = (type: string, share: number): number => (conn.values.get(type) ?? (valueOf(conn, 'h', conn) ?? 0) * share) * scale;
+				if (!conn.values.has('diam')) throw new Unlaid('Layout has a curved connector without a diameter');
+				conn.link = curveOf(conn, run, pads, { diameter: of('diam'), stem: size('stemThick', 0.6), headLength: size('wArH', 0.5), headHeight: size('hArH', 1) });
+			} else conn.link = linkOf(conn, run, pads, this.#thickness(conn, points) * scale, conn.values.has('bendDist') ? of('bendDist') * (conn.parent?.spread ?? 1) : undefined);
 			for (const text of conn.children) {
 				text.w = conn.link.w / scale;
 				text.h = conn.link.h / scale;
@@ -146,7 +208,22 @@ export class Arranger {
 	#thickness(conn: Box, [[x, y], [toX, toY]]: readonly [readonly [number, number], readonly [number, number]]): number {
 		if (conn.param('begSty', 'noArr') === 'noArr' && conn.param('endSty', 'arr') === 'noArr' && conn.param('dim', '2D') === '2D') return conn.values.get('stemThick') ?? valueOf(conn, 'h', conn)! * 0.6;
 		const type = conn.parent?.type === 'lin' && Math.abs(toY - y) > Math.abs(toX - x) ? 'w' : 'h';
+		if (conn.param('dim', '2D') === '1D' && conn.param('connRout', 'stra') === 'stra' && !conn.values.has(type)) return 0;
 		return conn.values.get('hArH') ?? valueOf(conn, type, conn)! * (conn.plain.has(type) ? conn.parent?.spread ?? 1 : 1);
+	}
+	/** Remember all fonts, to have them again after an attempt that lowered some. */
+	#keepFonts(): () => void {
+		const { order } = this.root;
+		this.settings.budget.spend(order.length);
+		const caps = order.filter((box) => box.type === 'tx').map((box) => ({ box, own: [...box.caps], shared: [...box.fonts.values()].map((font) => ({ font, most: font.most })) }));
+		return () => {
+			for (const { box, own, shared } of caps) {
+				box.caps.clear();
+				for (const [type, value] of own) box.caps.set(type, value);
+				for (const { font, most } of shared) font.most = most;
+			}
+			this.#again = false;
+		};
 	}
 	/** Lower a font; everything is placed again after that. */
 	#cap(box: Box, type: string, value: number): void {
@@ -178,6 +255,8 @@ export class Arranger {
 				return this.#snake(box, scale);
 			case 'cycle':
 				return this.#cycle(box, scale);
+			case 'pyra':
+				return this.#pyramid(box, scale);
 			case 'hierChild':
 			case 'hierRoot':
 				return this.#tree(box, scale);
@@ -194,16 +273,37 @@ export class Arranger {
 	#textFits(box: Box, scale: number): boolean {
 		this.settings.budget.spend(box.paragraphs.reduce((sum, { text }) => sum + 1 + text.length / 8, 1));
 		if (box.paragraphs.every(({ text }) => !text)) return true;
-		const frame = textPlace(box, box.w * scale * MM, box.h * scale * MM);
+		const frame = textPlace(box, ...roomOf(box, box.w * scale * MM, box.h * scale * MM));
 		const of = (type: string): number => valueOf(box, type)!;
 		const params = box.node.algorithm.params;
 		const share = (name: string, standard: number): number => Number(params.get(name) ?? standard) / 100;
 		const height = heightOf(box.paragraphs, { first: of('primFontSz'), below: of('secFontSz') }, frame.w - of('lMarg') - of('rMarg'), {
-			face: this.settings.face, lineShare: share(box.paragraphs[0]?.level ? 'lnSpCh' : 'lnSpPar', 90), after: share('lnSpAfParP', 35), afterChild: share('lnSpAfChP', 15),
+			face: this.settings.face, lineShare: share('lnSpPar', 90), childShare: share('lnSpCh', 90), after: share('lnSpAfParP', 35), afterChild: share('lnSpAfChP', 15),
 		});
-		return height <= frame.h - of('tMarg') - of('bMarg') - 0.06;
+		return height <= frame.h - of('tMarg') - of('bMarg') - 0.045;
+	}
+	/** Whether every paragraph of a box, taken alone, fits it on one line. */
+	#linesFit(box: Box, scale: number): boolean {
+		const { paragraphs } = box;
+		const frame = textPlace(box, ...roomOf(box, box.w * scale * MM, box.h * scale * MM));
+		const room = frame.w - valueOf(box, 'lMarg')! - valueOf(box, 'rMarg')!;
+		return paragraphs.length > 1 && paragraphs.every((paragraph) => {
+			const { text, level, bold } = paragraph;
+			const size = paragraph.size ?? valueOf(box, level ? 'secFontSz' : 'primFontSz')!;
+			if ((lineCount(text, room - level * (level ? bulletIndent(size) : 0), size, bold, this.settings.face) ?? 2) > 1) return false;
+
+			box.paragraphs = [paragraph];
+			const fits = this.#textFits(box, scale);
+			box.paragraphs = paragraphs;
+			return fits;
+		});
 	}
 	#text(box: Box, scale: number, size = true): boolean {
+		const holder = box.groups.get('w')?.grown ?? box.grown;
+		const kept = size ? this.#widths.get(holder) : undefined;
+		// Once the row is made smaller, a box with a list takes no more room than it wants by itself.
+		const zoom = zoomed(box, 'w');
+		if (kept && !kept.free) holder.set('w', kept.list && zoom < 1 ? Math.max(1, Math.min(kept.by, 1 / zoom)) : kept.by);
 		if (size) this.#size(box);
 		if (this.#textFits(box, scale)) return true;
 		for (const rule of box.node.rules) {
@@ -224,6 +324,8 @@ export class Arranger {
 			return false;
 		}
 		if (type === 'w' || type === 'h' || type === 'diam') {
+			// Once its containers are smaller, a box does not grow any more.
+			if (!Number.isNaN(value) && type !== 'diam' && zoomed(box, type) < 1) return false;
 			const holder = box.groups.get(type)?.grown ?? box.grown;
 			const before = holder.get(type) ?? 1;
 			const base = valueOf(box, type)! / before;
@@ -235,7 +337,15 @@ export class Arranger {
 				this.#size(box);
 				return this.#textFits(box, scale);
 			};
-			const by = Math.max(before, grow(limit, attempt));
+			// When the whole text fits at no width, that is enough at which each of its paragraphs would fit on a line of its own.
+			const nearly = type === 'w' && value !== Infinity ? (by: number): boolean => {
+				attempt(by);
+				return this.#linesFit(box, scale);
+			} : undefined;
+			// That width stays when the font becomes smaller later.
+			const kept = this.#widths.get(holder);
+			const by = !kept || kept.free ? Math.max(before, grow(limit, attempt, kept ? undefined : nearly)) : before;
+			if (nearly && !kept && by > 1) this.#widths.set(holder, { by, list: box.paragraphs.length > 1, free: false });
 			attempt(by);
 			if (by !== before && holder !== box.grown) this.#grew = true;
 			return this.#textFits(box, scale);
@@ -275,11 +385,20 @@ export class Arranger {
 		};
 		if (children.some((next) => next.fitX !== 1 || next.fitY !== 1)) {
 			for (const next of children) {
-				next.fitX = next.fitY = next.ownX = next.ownY = 1;
+				next.fitX = next.fitY = next.ownX = next.ownY = next.crossX = next.crossY = 1;
 				next.slot = undefined;
 			}
 			evaluateBelow(box, this.root, budget);
 		}
+		/** Widths that grew stay so only when that made the row too long. */
+		const finish = (good: boolean): boolean => {
+			const wide = children.map((next) => this.#widths.get(next.groups.get('w')?.grown ?? next.grown)).filter((item) => item && !item.free);
+			if (!wide.length || children.some((next) => zoomed(next, 'w') < 1)) return good;
+			for (const item of wide) item!.free = true;
+			for (const next of children) (next.groups.get('w')?.grown ?? next.grown).delete('w');
+			evaluateBelow(box, this.root, budget);
+			return inside() && !this.#again;
+		};
 		box.zoom = 1;
 		for (let i = 0; i < 6; i++) {
 			budget.spend(children.length + 1);
@@ -292,7 +411,7 @@ export class Arranger {
 				box.grown.set(type, (box.grown.get(type) ?? 1) * (need / box[type]));
 				box[type] = need;
 			}
-			if (good && fits(undefined, box.zoom)) return true;
+			if (good && fits(undefined, box.zoom)) return finish(true);
 			for (const { type, target, value, factor } of rules) {
 				const boxes = targetsOf(box, target);
 				if (type === 'primFontSz' || type === 'secFontSz') {
@@ -301,8 +420,9 @@ export class Arranger {
 						for (const item of boxes) if (valueOf(item, type)! === now) this.#cap(item, type, now - 1);
 						return false;
 					}
-				} else if ((type === 'w' || type === 'h') && target.relation !== 'self' && boxes.length && (value === 0 ? !fits(type) : !Number.isNaN(factor) && !fits())) {
-					const least = value === 0 ? 0 : factor / (boxes[0]!.factors.get(type) ?? 1);
+				} else if ((type === 'w' || type === 'h') && target.relation !== 'self' && boxes.length && (value === 0 ? !fits(type) : (!Number.isNaN(factor) || (value > 0 && value < Infinity)) && !fits())) {
+					const size = valueOf(boxes[0]!, type)!;
+					const least = value === 0 ? 0 : value > 0 ? value / size : factor / (boxes[0]!.factors.get(type) ?? 1);
 					if (!(least < 1)) continue;
 					// Others can go by the size, so that the constraints are carried out again.
 					const attempt = (by: number): void => {
@@ -313,18 +433,28 @@ export class Arranger {
 							this.#size(next);
 						}
 					};
-					attempt(Math.max(least, shrink((by) => {
-						if (by < least) return true;
+					attempt(value !== 0 ? approach(least, (by) => {
+						if (this.#again) return false;
 						attempt(by);
-						return value === 0 ? fits(type) : fits();
-					})));
+						if (Number.isNaN(factor)) return inside() && fits();
+						// Fonts are found once the size is.
+						const undo = this.#keepFonts();
+						inside();
+						if (this.#again) undo();
+						return fits();
+					}) : shrink((by) => {
+						attempt(by);
+						return fits(type);
+					}));
 					good = inside();
 					if (this.#again) return false;
 				}
 			}
-			if (fits(undefined, box.zoom)) return good;
+			if (fits(undefined, box.zoom)) return finish(good);
 			// What is too large in a container that zooms, within one that does so too, is left to the outer one.
 			if (shape === 'both' && box.parent && zooms(box.parent)) return good;
+			// So is what is too long in a list within a list, when nothing sets how long it is.
+			if (shape === 'each' && box.type === 'lin' && box.parent?.type === 'lin' && !box.values.has(/^from[LR]$/.test(box.param('linDir', 'fromL')) ? 'w' : 'h')) return good;
 			{
 				const first = box.param('linDir', 'fromL') === 'fromL' || box.param('linDir', 'fromL') === 'fromR' ? 'w' : 'h';
 				const main = shrink((by) => fits(first, by));
@@ -351,7 +481,8 @@ export class Arranger {
 						}
 						const room = rooms[type];
 						const used = Math.max(next.inner?.[type] ?? 0, next.extent?.[type] ?? next[type]);
-						if (used && room && room !== Infinity) next[type === 'w' ? 'ownX' : 'ownY'] *= used / room;
+						if (shape === 'each' && !next.inner && next.type === 'composite' && used > room * 1.001 && room !== Infinity) next[type === 'w' ? 'crossX' : 'crossY'] *= by;
+						else if (used && room && room !== Infinity) next[type === 'w' ? 'ownX' : 'ownY'] *= used / room;
 						next[type === 'w' ? 'fitX' : 'fitY'] *= by;
 					}
 				}
@@ -594,10 +725,17 @@ export class Arranger {
 			return Math.hypot(x, y);
 		};
 		const radius = (): number => {
-			// Boxes that turn with the circle do not come closer than side by side.
-			const between = along ? Math.max(0, this.#space(box, 'sibSp')) : this.#space(box, 'sibSp');
+			const wanted = this.#space(box, 'sibSp');
+			const found = radiusWith(wanted);
+			// Boxes that turn with the circle and would reach its middle stand side by side.
+			return along && wanted < 0 && items.some((next) => found < Math.min(next.w, next.h) / 2) ? radiusWith(0) : found;
+		};
+		// A diameter that a node around the circle gives it is the least one.
+		const given = valueOf(box, 'diam') ?? 0;
+		const wide = box.owners.get('diam') !== box && Number.isFinite(given) && given > 0 ? given : 0;
+		const radiusWith = (between: number): number => {
 			const inner = this.#space(box, 'sp');
-			let most = 0;
+			let most = wide / 2;
 			items.forEach((next, i) => {
 				const [dx, dy] = [Math.sin(angles[i]!), -Math.cos(angles[i]!)];
 				if (middle) most = Math.max(most, reach(middle, dx, dy) + inner + reach(next, -dx, -dy));
@@ -634,7 +772,7 @@ export class Arranger {
 			return w <= box.w + near && h <= box.h + near;
 		};
 		let long = close;
-		if (close > near && inside(close)) {
+		if (!wide && close > near && inside(close)) {
 			while (long < close * MAX_SPREAD && inside(long * 2)) long *= 2;
 			for (let step = long / 2; step > close / 1000; step /= 2) if (inside(long + step)) long += step;
 		}
@@ -648,7 +786,72 @@ export class Arranger {
 		box.extent = { x, y, w: frame.w, h: frame.h };
 		return good;
 	}
-	#composite(box: Box, scale: number): boolean {
+	/** Whether a box is the whole graphic: the outermost one, or one that fills it. */
+	#isWhole(box: Box): boolean {
+		for (let item = box; item.parent; item = item.parent) {
+			if (item.parent.type !== 'composite' || Math.abs(item.w - this.width) > near || Math.abs(item.h - this.height) > near) return false;
+		}
+		return true;
+	}
+	/** Levels of a pyramid from its first child down, each with a list beside it that begins on its slope. */
+	#pyramid(box: Box, scale: number): boolean {
+		const levels = box.children.filter(({ node }) => (node.content[0] ?? node.point).type !== 'sibTrans');
+		if (!levels.length) return true;
+		if (box.param('pyraAcctPos', 'aft') !== 'aft' || box.param('txDir', 'fromT') !== 'fromT' || !/^from[BT]$/.test(box.param('linDir', 'fromB'))) throw new Unlaid('Layout has a pyramid of another kind');
+		if (!(box.w < Infinity) || !(box.h < Infinity)) throw new Unlaid('Layout has a pyramid without a size');
+		this.settings.budget.spend(levels.length * 20);
+		const named = (from: Box, name: string): Box | undefined => from.children.find((next) => name && next.node.name === box.param(name, ''));
+		const beside = Math.min(1, Math.max(0, valueOf(box, 'pyraAcctRatio') ?? 0));
+		const stands = box.param('linDir', 'fromB') === 'fromB';
+		const wide = box.w * (1 - beside);
+		const slope = wide / 2 / levels.length;
+		const deep = box.h / levels.length;
+		let good = true;
+		levels.forEach((next, i) => {
+			const long = stands ? i + 1 : levels.length - i;
+			[next.x, next.y, next.w, next.h] = [0, deep * i, box.w, deep];
+			next.extent = undefined;
+			const give = (item: Box | undefined, x: number, w: number): void => {
+				if (!item) return;
+				for (const [type, value] of [['w', w], ['h', deep], ['ctrX', x + w / 2], ['ctrY', deep / 2]] as const) carryOut(item, type, value, this.settings.budget, next);
+				const bend = slope / Math.min(w, deep);
+				item.bent = new Map(item.node.shape.type === 'trapezoid' ? [[1, bend]] : stands ? [[1, 0], [2, bend]] : [[1, bend], [2, 0]]);
+				if (stands ? item.node.shape.type !== 'trapezoid' : item.node.shape.type === 'trapezoid') item.rotation = 180;
+			};
+			const left = (wide - slope * 2 * long) / 2;
+			const right = left + slope * 2 * long;
+			give(named(next, 'pyraLvlNode'), left, slope * 2 * long);
+			for (const name of ['pyraAcctBkgdNode', 'pyraAcctTxNode']) give(named(next, name), right - slope, box.w - right + slope);
+			for (const item of next.children) {
+				this.#size(item);
+				[item.x, item.y] = [valueOf(item, 'ctrX', item)! - item.w / 2, valueOf(item, 'ctrY', item)! - item.h / 2];
+				if (item.type === 'tx') good = this.#text(item, scale) && good;
+				else if (item.type !== 'sp') throw new Unlaid('Layout has a pyramid of another kind');
+				if (this.#again) return;
+			}
+		});
+		return good && !this.#again;
+	}
+	/** Make children of a composite smaller by its rules when all together are too large for it. */
+	#lessen(box: Box): void {
+		for (const { type, target, value, factor } of box.node.rules) {
+			if ((type !== 'w' && type !== 'h') || target.relation === 'self' || !Number.isNaN(value) || !(factor > 0)) continue;
+			const boxes = targetsOf(box, target);
+			const least = boxes.length ? factor / (boxes[0]!.factors.get(type) ?? 1) : 1;
+			if (!(least < 1)) continue;
+			const fits = (by: number): boolean => {
+				this.settings.budget.spend(box.children.length + 1);
+				for (const item of boxes) item.shares.set(type, by);
+				evaluateBelow(box, this.root, this.settings.budget);
+				const [start, end] = type === 'w' ? ['l', 'r'] : ['t', 'b'];
+				const ends = box.children.map((next) => [valueOf(next, start!)!, valueOf(next, end!)!] as const);
+				return Math.max(...ends.map(([, to]) => to)) - Math.min(...ends.map(([from]) => from)) <= frameOf(box, type, box)! + near;
+			};
+			if (!fits(boxes[0]!.shares.get(type) ?? 1)) fits(approach(least, fits));
+		}
+	}
+	#composite(box: Box, scale: number, turn = 0): boolean {
+		if (!turn && box.node.rules.length) this.#lessen(box);
 		let good = true;
 		let before: Box | undefined;
 		for (const next of box.children) {
@@ -676,6 +879,16 @@ export class Arranger {
 					next.y = next.values.has('t') ? at('t') : next.values.has('b') ? at('b') - next.h : next.values.has('ctrY') ? at('ctrY') - next.h / 2 : 0;
 				}
 				extent = around(box.children)!;
+			}
+		}
+		if (turn < 4 && this.#isWhole(box)) {
+			// What stands out of the graphic is made smaller in that direction only.
+			const [x, y] = [this.width / extent.w, this.height / extent.h];
+			if (x < 0.999 || y < 0.999) {
+				if (x < 0.999) for (const name of ['crossX', 'tightX'] as const) box[name] *= x;
+				if (y < 0.999) for (const name of ['crossY', 'tightY'] as const) box[name] *= y;
+				evaluateBelow(box, this.root, this.settings.budget);
+				return this.#composite(box, scale, turn + 1);
 			}
 		}
 		// What the children take up stands in the middle of the frame, if the layout does not say otherwise.
@@ -722,11 +935,7 @@ export function placed(root: Box): Placed[] {
 		const rotation = box.turn;
 		const seen = { x, y, w, h };
 		if (box.node.shape.rotation % 180 === 0 || box.node.shape.type === 'none') return { box, x, y, w, h, rotation, seen };
-		// The turned shape fills its box, so that the shape itself is another size.
-		const [cos, sin] = [Math.abs(Math.cos((rotation * Math.PI) / 180)), Math.abs(Math.sin((rotation * Math.PI) / 180))];
-		const even = Math.abs(cos - sin) < 1e-6;
-		const width = even ? Math.min(w, h) / (cos + sin) : (w * cos - h * sin) / (cos * cos - sin * sin);
-		const height = even ? width : (h * cos - w * sin) / (cos * cos - sin * sin);
+		const [width, height] = turnedSize(box, w, h);
 		if (width < -near || height < -near) throw new Unlaid('Layout turns a shape that does not fit its frame');
 		return { box, x: x + (w - width) / 2, y: y + (h - height) / 2, w: width, h: height, rotation, seen };
 	});

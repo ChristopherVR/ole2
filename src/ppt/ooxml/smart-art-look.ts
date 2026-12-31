@@ -90,7 +90,7 @@ function name(copy: ShapeCopy, look: SmartArtLook, id: string, category: string 
 	setAttribute(settings, categoryName, category);
 	if (look === 'layout') {
 		forgetShapes(diagram);
-		numberNodes(copy, diagram);
+		numberNodes(copy, diagram, true);
 	}
 	copy.replace(diagram.name, diagram.xml);
 }
