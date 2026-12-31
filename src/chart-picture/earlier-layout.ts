@@ -330,7 +330,7 @@ export function radarSize({ w, h }: Pick<Box, 'w' | 'h'>, look: TextLook, labels
 		const rows = Math.min(Math.floor(Math.max(0, tall * 0.62 - 44) / (line + 1)) + 1, broken(wide * 0.22 - 2).reduce((most, lines) => Math.max(most, lines.length), 1));
 		const above = 11.8 + line * 2 + tall * 0.03 + (line + 1) * (rows - 1);
 		// In narrow charts the lines beside the web are shorter than those it counted above it.
-		const longest = broken(Math.min(wide * 0.22 - 2, wide * 0.265 - 21)).flat().reduce((most, part) => Math.max(most, pixelWidth(part, look)), 0);
+		const longest = broken(Math.min(wide * 0.22 - 2, wide * 0.25 - 15)).flat().reduce((most, part) => Math.max(most, pixelWidth(part, look)), 0);
 		const least = Math.round(look.size * PIXELS);
 		const size = Math.max(least, Math.min(wide - Math.min(77, 50.5 + wide * 0.0545) - longest * 2, tall - above * 2 + 1));
 		return { size: size / PIXELS, low: Math.max(0, above + (size - tall) / 2) / PIXELS };
