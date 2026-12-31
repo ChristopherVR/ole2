@@ -1,7 +1,8 @@
 /** Edits of shapes after which Visio leads connectors anew that are glued to others. */
 import { readVsdNamedCell, setVsdFormula, type VsdFormulaResult } from './vsd-cell-edit.js';
 import { avoidedVsdPlace, clearVsdJumpsOver, leadVsdConnectors, orderVsdJumps, unusualVsdLines, type VsdAvoidedPlace } from './vsd-connections.js';
-import { noteVsdLineOrder } from './vsd-routing.js';
+import { noteVsdLineOrder, reportVsdRoute } from './vsd-routing.js';
+import { VsdError } from './vsd-reader.js';
 import { editVsdSheets } from './vsd-shape-edit.js';
 import { reorderVsdShape, vsdShapeTree } from './vsd-structure.js';
 
@@ -27,14 +28,15 @@ export function leadAroundVsdShape(input: Uint8Array, pageId: number, shapeId: n
 		leadVsdConnectors(sheets, [], { after: avoidedVsdPlace(sheets, shapeId), added: new Set([shapeId]) }));
 }
 
-/** Lead connectors as Visio does when shapes get their first connector, which it draws only then. */
-export function leadBeforeVsdConnector(input: Uint8Array, pageId: number, shapeIds: readonly number[]): Uint8Array {
-	return shapeIds.reduce((bytes, id, i) => editVsdSheets(bytes, pageId, (sheets) => {
-		const before = new Set(shapeIds.slice(0, i));
-		if (!sheets.shapes.some((shape) => shape.id === id) || avoidedVsdPlace(sheets, id, false, before)) return;
-		const joined = new Set([...before, id]);
-		leadVsdConnectors(sheets, [], { after: avoidedVsdPlace(sheets, id, false, joined), joined });
-	}), input);
+/** Lead connectors as Visio does before it draws a new one between two shapes: those that these have already, and
+ * those near one of the two. */
+export function leadBeforeVsdConnector(input: Uint8Array, pageId: number, shapeIds: readonly [number, number]): Uint8Array {
+	return editVsdSheets(input, pageId, (sheets) => {
+		if (shapeIds.some((id) => !sheets.shapes.some((shape) => shape.id === id))) return;
+		const joined = new Set(shapeIds);
+		const [after, beside] = shapeIds.map((id) => avoidedVsdPlace(sheets, id, false, joined));
+		leadVsdConnectors(sheets, [], { after, beside, joined });
+	});
 }
 
 /** Change a cell of a shape. The cell `ObjType` decides whether connectors avoid the shape, so Visio leads
@@ -66,6 +68,17 @@ export function setVsdShapeFormula(
 		} : { after, added: new Set([shapeId]) }));
 }
 
+/** Lead a connector as Visio does when it gets another place in the order. Where its path is not known it stays. */
+function leadReordered(input: Uint8Array, pageId: number, shapeId: number): Uint8Array {
+	try {
+		return editVsdSheets(input, pageId, (sheets) => leadVsdConnectors(sheets, [], { reordered: shapeId }));
+	} catch (error) {
+		if (!(error instanceof VsdError) || (error.reason !== 'glued-connector' && error.reason !== 'obstructed-connector')) throw error;
+		reportVsdRoute(pageId, shapeId, error.reason);
+		return input;
+	}
+}
+
 /** Give a shape another place among the others. Where the order of lines says which one jumps over another,
  * Visio draws a connector again that is moved this way, even to the place that it has. */
 export function leadAfterVsdReorder(input: Uint8Array, pageId: number, shapeId: number, index: number): Uint8Array {
@@ -73,7 +86,8 @@ export function leadAfterVsdReorder(input: Uint8Array, pageId: number, shapeId: 
 	const ready = editVsdSheets(input, pageId, (sheets) => {
 		unusual = unusualVsdLines(sheets, shapeId);
 	});
-	const bytes = reorderVsdShape(ready, pageId, shapeId, index);
+	const moved = reorderVsdShape(ready, pageId, shapeId, index);
+	const bytes = moved === ready ? moved : leadReordered(moved, pageId, shapeId);
 	if (!unusual) return bytes;
 	noteVsdLineOrder(pageId);
 	return editVsdSheets(bytes, pageId, (sheets) => orderVsdJumps(sheets, shapeId, unusual!));

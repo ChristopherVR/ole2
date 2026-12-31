@@ -195,12 +195,18 @@ describe('VSD connector routes', () => {
 		),
 	}));
 
-	it.each([
-		['usual', samples],
-		['close, turned, curved, pinned or obstructed', close],
-	])('draws the paths that Visio 16 drew: %s', { timeout: 60_000 }, (_, list) => {
+	const PART = 60;
+	const parts = Object.entries({ usual: samples, 'close, turned, curved, pinned or obstructed': close }).flatMap(([name, list]) => {
 		const known = list.filter((sample) => sample.path);
-		expect(new Set(known.map((sample) => sample.style)).size).toBeGreaterThan(10);
+		return Array.from({ length: Math.ceil(known.length / PART) }, (_, i) =>
+			[name, i * PART, known.slice(i * PART, (i + 1) * PART)] as const);
+	});
+
+	it.each([[samples], [close]])('are measured in more than ten styles', (list) => {
+		expect(new Set(list.filter((sample) => sample.path).map((sample) => sample.style)).size).toBeGreaterThan(10);
+	});
+
+	it.each(parts)('draws the paths that Visio 16 drew: %s, from %i', { timeout: 30_000 }, (_, _from, known) => {
 		for (const sample of known) {
 			const { page, from, to } = drawSample(sample);
 			const { id } = page.addConnector(from, to);
