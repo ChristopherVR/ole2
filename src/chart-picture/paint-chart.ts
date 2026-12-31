@@ -53,7 +53,7 @@ export function paintChart(target: EmfCanvas, source: ChartSource, width: number
 	if (reversesLegend(p) && side !== 'top' && side !== 'bottom') entries.reverse();
 	const heads = lines.length ? { width: wide + 6, height: titleHeight(look, lines.length), place: chart.titlePlace } : undefined;
 	const sample = legend && { entries, look: legendLook, side, place: legend.place };
-	const layout = chart.earlierLayout ? layOutEarlier(frame, look, look.graph ? lines.length : titleLines(heading ?? '', look, frame.w), heads, sample, groups.length > 0 && groups.every(isPie)) : layOut(frame, heads, sample);
+	const layout = chart.earlierLayout ? layOutEarlier(frame, look, look.counted ? titleLines(heading ?? '', look, frame.w) : lines.length, heads, sample, groups.length > 0 && groups.every(isPie)) : layOut(frame, heads, sample);
 	const { title } = layout;
 	if (title && chart.titleFormat) p.area(chart.titleFormat, { x: title.x, y: title.y, w: heads!.width, h: heads!.height });
 	if (title) lines.forEach((line, i) => canvas.text(line, title.x + 3 + wide / 2, title.y + 1.5 + ascent(look) + i * heightOf(look), { ...look, align: 'center' }));

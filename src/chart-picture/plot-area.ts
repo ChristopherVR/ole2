@@ -337,7 +337,7 @@ class PlotArea {
 		if (!chart.earlierLayout) this.#overhangs(main, take);
 		const place = chart.plotArea.place;
 		if (place?.inner && place.width && place.height) Object.assign(box, { x: whole.x + place.x * whole.w, y: whole.y + place.y * whole.h, w: place.width * whole.w, h: place.height * whole.h });
-		if (chart.earlierLayout) Object.assign(box, { w: Math.max(5, box.w), h: Math.max(5, box.h) });
+		if (p.counted || (chart.earlierLayout && p.source.graph)) Object.assign(box, { w: Math.max(5, box.w), h: Math.max(5, box.h) });
 		if (box.w < 5 || box.h < 5) return;
 		p.plot = { ...box };
 		p.area(chart.plotArea, box);
@@ -372,7 +372,7 @@ class PlotArea {
 		};
 		/** Both ends of a horizontal axis. */
 		const ends = (first: string, last: string, look: TextLook, percent = false, even = false): void => {
-			if (even && !look.graph) {
+			if (even && look.counted) {
 				// Bars leave the wider of both labels the same room at either end.
 				const half = (Math.max(pixelWidth(first, look), pixelWidth(last, look)) / 2 + 16) / PIXELS + (percent ? look.size * 0.555 : 0);
 				reserve('left', half + 1 / PIXELS);
@@ -395,12 +395,12 @@ class PlotArea {
 				if (numbers) {
 					const texts = numbers();
 					if (level) {
-						if (edge) reserve(edge, levelRoom(look, 1) + (look.graph ? 0 : STEP));
+						if (edge) reserve(edge, levelRoom(look, 1) + (look.counted ? STEP : 0));
 						ends(texts[0] ?? '', texts.at(-1) ?? '', look, frame.percent, flat);
 					} else {
-						const wide = look.graph ? sideRoom(Math.max(0, ...texts.map((text) => p.textWidth(text, look))), look) : besideRoom(texts, look);
-						if (edge) reserve(edge, shareWidth(wide, look, frame.percent));
-						reserve('top', riseRoom(look) + (look.graph ? 0 : 1 / PIXELS));
+						const wide = (): number => (look.counted ? shareWidth(besideRoom(texts, look), look, frame.percent) : sideRoom(shareWidth(Math.max(0, ...texts.map((text) => p.textWidth(text, look))), look, frame.percent), look));
+						if (edge) reserve(edge, wide());
+						reserve('top', riseRoom(look) + (look.counted ? 1 / PIXELS : 0));
 						reserve('bottom', riseRoom(look) - 0.5);
 					}
 				} else if (level) {
@@ -409,10 +409,10 @@ class PlotArea {
 						const texts = this.#texts(frame, axis);
 						const interval = axis.labelInterval && axis.labelInterval > 1 ? axis.labelInterval : undefined;
 						// Leaning labels of columns and lines must leave the plot area almost half of the chart's width.
-						const wide = (left: number): boolean => !between || box.w - Math.max(room.left, left) - room.right >= p.frame.w * (look.graph ? 0.45 : 0.43);
+						const wide = (left: number): boolean => !between || box.w - Math.max(room.left, left) - room.right >= p.frame.w * (look.counted ? 0.43 : 0.45);
 						const arrange = (turn = true) => levelNames(texts, look, (box.w - room.left - room.right) / Math.max(1, between ? count : count - 1), between, box, interval, !edge, turn && wide);
 						let names = arrange();
-						if (!between && !look.graph) {
+						if (!between && look.counted) {
 							const before = { ...room };
 							const first = firstEnds(texts, look, box.w, room.left);
 							const put = ({ left, right, upright }: Ends & { upright?: true }): void => {
@@ -427,27 +427,35 @@ class PlotArea {
 								put(turnedEnds(names, texts, look, box.w, slot, first));
 							}
 						} else if (!between) {
-							const wide = Math.max(0, ...names.lines.flat().map((text) => p.textWidth(text, look)));
-							for (const end of ['left', 'right'] as const) reserve(end, lastRoom(wide));
+							// The labels at both ends count with the width of the widest one, as far as it fits between two of them.
+							const wide = Math.max(0, ...(look.graph ? names.lines.flat() : texts).map((text) => p.textWidth(text, look)));
+							const apart = (box.w - room.left - room.right) / Math.max(1, count - 1);
+							if (names.angle === 90) {
+								// Half of the lines of an upright label stand past the end of the axis.
+								const drawn = (count - 1) % names.every ? 0 : names.lines[count - 1]?.length ?? 1;
+								reserve('left', plainRoom + 9 + names.lines[0]!.length * heightOf(look) / 2);
+								reserve('right', plainRoom + 8.5 + drawn * heightOf(look) / 2);
+							} else if (names.angle) reserve('right', plainRoom + 4);
+							else for (const end of ['left', 'right'] as const) reserve(end, lastRoom(look.graph ? wide : Math.min(wide, apart)));
 							names = arrange();
 						}
-						for (let i = 0; i < 3 && between && names.angle === 45 && edge !== 'top'; i++) {
+						for (let i = 0; i < 3 && (between || !look.counted) && names.angle === 45 && edge !== 'top'; i++) {
 							const { every } = names;
 							const before = room.left;
 							reserve('left', names.left);
 							names = arrange();
 							// If fewer names fit beside the room their own ends need, they stand upright instead.
-							if (edge && names.every > every) {
+							if (edge && between && names.every > every) {
 								room.left = before;
 								names = arrange(false);
 							}
 						}
 						this.#names.set(frame, names);
-						if (edge) reserve(edge, names.room + (names.angle || look.graph ? 0 : STEP));
+						if (edge) reserve(edge, names.room + (names.angle || !look.counted ? 0 : STEP));
 						else if (names.angle) {
 							// Turned names that hang from the zero line and would leave the chart: the plot area is moved up and made shorter, without its margins.
 							// Below a title Excel mostly leaves upright names of one line as they are.
-							const long = names.room - (names.angle === 45 ? 13 : 9);
+							const long = names.room - (names.angle === 90 ? 9 : look.counted ? 13 : 11.5);
 							const tall = box.h - room.top - room.bottom;
 							if ((names.angle === 45 || !p.chart.title || names.lines.some((lines) => lines.length > 1)) && room.top + (1 - at) * tall + long > (names.angle === 45 ? box.h - 5.3 : box.h * 0.9)) {
 								room.top = Math.min(room.top, names.angle === 45 ? 10.5 : 5.6);
@@ -466,7 +474,23 @@ class PlotArea {
 						if (free) Object.assign(room, { top: names.above, bottom: names.below });
 						reserve('top', names.above);
 						reserve('bottom', names.below);
+						return at;
 					}
+					const level = levelRoom(p.look(values?.labelFont), 1);
+					/** Room at both ends, given what a label needs past the middle of its bar less some part of the space between two bars. */
+					const past = (top: (slot: number) => number, bottom: (slot: number) => number): void => {
+						let [above, below] = [plainRoom + 0.5, level];
+						for (let i = 0; i < 8; i++) {
+							const slot = Math.max(1, box.h - above - below) / Math.max(1, count);
+							[above, below] = [plainRoom + 0.5 + Math.max(0, top(slot)), level + Math.max(0, bottom(slot))];
+						}
+						reserve('top', above);
+						reserve('bottom', below);
+					};
+					const wide = (i: number): number => Math.max(0, ...(names.lines[i] ?? []).map((text) => p.textWidth(text, look)));
+					// The lowest of the turned labels hangs below its bar, and upright ones reach over both ends.
+					if (names.turned) past(() => 0, (slot) => wide(0) * Math.SQRT1_2 + 18.5 - slot * 1.1);
+					if (names.upright && edge) past((slot) => wide(names.lines.length - 1) / 2 - 1.3 - slot / 2, (slot) => wide(0) / 2 + 1 - slot / 2);
 				}
 				return at;
 			};
@@ -485,9 +509,9 @@ class PlotArea {
 	#beside(frame: Pick<Frame, 'count' | 'members' | 'values'>, axis: XlsChartAxis): SideNames | BarNames {
 		const look = this.p.look(axis.labelFont);
 		const interval = axis.labelInterval && axis.labelInterval > 1 ? axis.labelInterval : undefined;
-		if (!look.graph) return barNames(this.#texts(frame, axis), look, frame.count, { w: this.outer.w, h: this.#box.h }, this.#valueRoom(frame.values), interval);
+		if (look.counted) return barNames(this.#texts(frame, axis), look, frame.count, { w: this.outer.w, h: this.#box.h }, this.#valueRoom(frame.values), interval);
 		const tall = this.#box.h - plainRoom - 0.5 - levelRoom(this.p.look(frame.values?.labelFont), 1);
-		return sideNames(this.#texts(frame, axis), look, Math.max(1, tall) / Math.max(1, frame.count), this.p.frame, interval);
+		return sideNames(this.#texts(frame, axis), look, Math.max(1, tall) / Math.max(1, frame.count), look.graph ? this.p.frame : this.#box, interval);
 	}
 	/** Room for the values below the bars. */
 	#valueRoom(values: XlsChartAxis | undefined): number {

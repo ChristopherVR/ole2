@@ -36,7 +36,7 @@ function joined(records: readonly XlsRec[]): XlsRecord[] {
 }
 
 /** The plot area as Excel lays it out, from the values stored with the chart. */
-function measure(records: readonly XlsRec[], globals: readonly XlsRec[], width: number, height: number, sheet: boolean): (ChartBoxes & { chart: XlsChart }) | undefined {
+function measure(records: readonly XlsRec[], globals: readonly XlsRec[], width: number, height: number, sheet: boolean, dpi: number): (ChartBoxes & { chart: XlsChart }) | undefined {
 	try {
 		const { context, numberFormats, palette, fonts, theme } = parseGlobals(joined(globals));
 		const read = readChart(records, { formulas: context, numberFormats, palette, fonts, ...(theme ? { theme } : {}), budget: { ...BUDGET } });
@@ -49,7 +49,7 @@ function measure(records: readonly XlsRec[], globals: readonly XlsRec[], width: 
 				return String(value);
 			}
 		};
-		const source = { chart, sheet, palette, values: (data: XlsChartData | undefined) => data?.cache ?? [], format, formatOf: () => undefined };
+		const source = { chart, sheet, dpi, palette, values: (data: XlsChartData | undefined) => data?.cache ?? [], format, formatOf: () => undefined };
 		return { ...paintChart(new EmfCanvas(width, height), source, width, height), chart };
 	} catch {
 		return undefined;
@@ -76,8 +76,8 @@ function naturalPlot({ inner: { x, y, w, h }, outer, chart }: ChartBoxes & { cha
 /** A plot area without a size was never laid out, as in charts of Excel 4 and earlier. */
 const isEmpty = ({ data }: XlsRec): boolean => data.length >= 18 && data.subarray(10, 18).every((value) => value === 0);
 
-/** Records of a chart with a place for its plot area, if it has shapes that depend on one. */
-export function settleLayout(records: readonly XlsRec[], globals: readonly XlsRec[], width: number, height: number, border: number, sheet: boolean): XlsRec[] {
+/** Records of a chart with a place for its plot area on a screen of `dpi`, if it has shapes that depend on one. */
+export function settleLayout(records: readonly XlsRec[], globals: readonly XlsRec[], width: number, height: number, border: number, sheet: boolean, dpi = 96): XlsRec[] {
 	const out = [...records];
 	const at = (op: number): number => out.findIndex((record) => record.op === op);
 	const parent = at(CH.axisParent);
@@ -85,7 +85,7 @@ export function settleLayout(records: readonly XlsRec[], globals: readonly XlsRe
 	const unseen = !out.some((record) => SEEN_BY_EXCEL.includes(record.op)) || (parent >= 0 && isEmpty(out[parent]!));
 	if (!unseen || !out.some((record) => record.op === OBJ) || parent < 0 || position < 0) return out;
 	if (out[parent]!.data.length < 18 || out[position]!.data.length < 20) return out;
-	const found = measure(records, globals, width, height, sheet);
+	const found = measure(records, globals, width, height, sheet, dpi);
 	const natural = found && naturalPlot(found);
 	if (!natural) return out;
 	const place = (record: XlsRec, start: number): XlsRec => {

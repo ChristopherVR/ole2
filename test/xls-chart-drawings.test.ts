@@ -123,24 +123,27 @@ describe('XLS shapes in charts', () => {
 		reopen(document);
 	});
 
-	// Measured on a screen of 96 dpi; with other resolutions Excel places these up to 4 points differently.
-	it('places it where Excel 16 did in a chart of 420 by 255 points', () => {
-		// Left, top, width and height that Excel gave the plot area, without its labels, of files made by this code.
-		const measured: [string, Partial<XlsChartInput>, number, readonly number[]][] = [
-			['column', {}, 3, [26.8, 15.5, 348, 201.8]],
-			['titled', { title: 'A title' }, 3, [26.8, 47, 348, 170.3]],
-			['bar', { type: 'bar' }, 3, [39.5, 7.3, 328.5, 210]],
-			['line', { type: 'line', legend: 'bottom' }, 3, [26.8, 15.5, 378.8, 180.8]],
-			['top', { legend: 'top', title: 'A title' }, 3, [26.8, 68, 378.8, 149.3]],
-			['left', { legend: 'left' }, 3, [57.5, 15.5, 348, 201.8]],
-			['pie', { type: 'pie', title: 'A title' }, 1, [96.5, 50.8, 177.8, 177.8]],
-			['ring', { type: 'doughnut' }, 1, [83, 21.5, 204.8, 204.8]],
-			['radar', { type: 'radar' }, 3, [96.5, 36.5, 174.8, 174.8]],
-			// With its labels, at the box from which Excel counted the shapes, on a screen of another resolution.
-			['solid', { options: { view3d: { rotation: 20, elevation: 15 } } as never }, 3, [6.2, 4.9, 367.8, 233.3]],
+	// The rows of a chart meant to be 260 points high were 255 high on the screen of that Excel.
+	it.each([96, 192])('places it where Excel 16 did in a chart of 420 by 255 points at %d dpi', (dpi) => {
+		// Left, top, width and height that Excel gave the plot area, without its labels, of files made by this code: at 96 and at 192 dpi.
+		const measured: [string, Partial<XlsChartInput>, number, readonly number[], readonly number[]][] = [
+			['column', {}, 3, [26.8, 15.5, 348, 201.8], [26.5, 14.5, 347.5, 204]],
+			['titled', { title: 'A title' }, 3, [26.8, 47, 348, 170.3], [26.5, 46, 347.5, 172.5]],
+			['bar', { type: 'bar' }, 3, [39.5, 7.3, 328.5, 210], [39.5, 6.5, 327.5, 212]],
+			['line', { type: 'line', legend: 'bottom' }, 3, [26.8, 15.5, 378.8, 180.8], [26.5, 14.5, 379.5, 185]],
+			['top', { legend: 'top', title: 'A title' }, 3, [26.8, 68, 378.8, 149.3], [26.5, 65, 379.5, 153.5]],
+			['left', { legend: 'left' }, 3, [57.5, 15.5, 348, 201.8], [58.5, 14.5, 347.5, 204]],
+			['pie', { type: 'pie', title: 'A title' }, 1, [96.5, 50.8, 177.8, 177.8], [95, 50.5, 178, 178]],
+			['ring', { type: 'doughnut' }, 1, [83, 21.5, 204.8, 204.8], [81.5, 21, 205.5, 205.5]],
+			['radar', { type: 'radar' }, 3, [96.5, 36.5, 174.8, 174.8], [94.5, 35, 177.5, 177.5]],
+			// With its labels, at the box from which Excel counted the shapes. Not resolved: on a screen of 96 dpi Excel 16 counts them
+			// from 1.8, 6.2, 373 and 231.3, so that this shape ends a few points from its place there.
+			['solid', { options: { view3d: { rotation: 20, elevation: 15 } } as never }, 3, [6.2, 4.9, 367.8, 233.3], [6.2, 4.9, 367.8, 233.3]],
 		];
-		for (const [name, input, count, expected] of measured) {
+		for (const [name, input, count, at96, at192] of measured) {
+			const expected = dpi === 96 ? at96 : at192;
 			const document = createXls({ sheets: ['Data'] });
+			document.screenDpi = dpi;
 			const sheet = document.sheets[0]!;
 			const rows = [['', 'S1', 'S2', 'S3'], ...[0, 1, 2, 3].map((i) => [`Cat ${i + 1}`, 8 + i * 9, 15 + i * 9, 22 + i * 9 - (i === 3 ? 31 : 0)])];
 			sheet.setCells(rows.flatMap((line, row) => line.map((value, col) => ({ row, col, value }))));

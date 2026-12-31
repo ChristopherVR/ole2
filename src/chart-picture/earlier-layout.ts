@@ -18,6 +18,8 @@ const MARGIN = 10;
 /** A legend is drawn at this share of the size of its font. */
 const LEGEND = 0.92;
 const SPACING = 0.99;
+/** Texts in whole pixels are a little wider than their outlines. */
+const HINTED = 1.03;
 /** Height of a line with accents but without the distance Excel adds between lines. */
 const TRUE_HEIGHTS: Readonly<Record<string, number>> = { arial: 1.117, 'times new roman': 1.107 };
 const tight = (look: TextLook): number => (TRUE_HEIGHTS[(look.face ?? 'Arial').toLowerCase()] ?? heightOf({ ...look, size: 1 })) * look.size * SPACING;
@@ -127,7 +129,7 @@ export function earlierLegend(entries: readonly LegendEntry[], font: TextLook, s
 		const w = widest + rest + (line ? 0 : 0);
 		const h = shown.length * row;
 		if (side === 'corner') {
-			const tall = entries.length * old.row + 5 / PIXELS;
+			const tall = entries.length * old.row + (font.counted ? 5 / PIXELS : 3.5);
 			// A legend that takes half of the chart stands beside the plot area only.
 			if (tall < frame.h / 2) takes.top = tall;
 		}
@@ -163,8 +165,20 @@ export function earlierLegend(entries: readonly LegendEntry[], font: TextLook, s
 	const lines = Math.ceil(shown.length / columns);
 	return put({ w: columns * step, h: row * lines - 1.5 }, shown.map((_, i): [number, number] => [(i % columns) * step, Math.floor(i / columns) * row]), shown);
 }
-/** What the code of Excel 2003 reserves for a legend, counted in pixels of a screen of 96 dpi. */
+/** What the code of Excel 2003 reserves for a legend; in pixels of a screen of 96 dpi if `font` is counted. */
 function oldLegendSize(entries: readonly LegendEntry[], font: TextLook, line: boolean, flat: boolean, wide: number): { width: number; first: number; row: number; rows: number } {
+	if (!font.counted) {
+		const size = Math.round(font.size * LEGEND * 2 + 0.2) / 2;
+		const look = { ...font, size: size * HINTED };
+		const beside = 9 + size * 1.23 + (line ? size * 1.42 : 0);
+		const names = flat ? entries.map(({ text }) => [text]) : entries.map(({ text }) => fold(text, Math.max(8, wide / 3 + 4 - beside), look, 8));
+		const widths = names.map((lines) => Math.max(...lines.map((part) => widthOf(part, look))));
+		const own = size * 1.37 + (line ? size * 1.42 : 0);
+		const total = widths.reduce((sum, width) => sum + width + own, 0);
+		const columns = Math.max(1, Math.floor((wide * 0.9) / (Math.max(0, ...widths) + own)));
+		const most = Math.max(...names.map((lines) => lines.length));
+		return { width: Math.max(...widths) + beside, first: 7.25 + size * 1.24, row: size * 1.526 + (most - 1) * size * 1.21, rows: flat && total > wide * 0.95 ? Math.ceil(entries.length / columns) : 1 };
+	}
 	const size = Math.round(font.size * PIXELS);
 	const height = Math.ceil(heightOf(font) * PIXELS + 0.4);
 	const key = line ? Math.round(size * 1.46) : 0;
@@ -232,32 +246,33 @@ export function levelNames(texts: readonly string[], look: TextLook, slot: numbe
 	}
 	const shown = texts.map((text, i) => (i % every ? '' : text));
 	const fit = (room: number): (string[] | undefined)[] => shown.map((text) => wrap(text, room, look));
-	const single = scene ? fit(own - 2.5) : shown.map((text) => wholeWords(text, own * PIXELS, between ? 4 : 6, look));
-	const level = !scene || single.every((lines) => lines?.length === 1) ? single : fit(own - 3.4);
+	const free = scene || !look.counted;
+	const single = free ? fit(own - 2.5) : shown.map((text) => wholeWords(text, own * PIXELS, between ? 4 : 6, look));
+	const level = !free || single.every((lines) => lines?.length === 1) ? single : fit(own - 3.4);
 	const most = Math.max(1, ...level.map((lines) => lines?.length ?? 1));
 	if (level.every((lines) => lines !== undefined) && (most <= 1 || most * height <= (scene ? box.h * (most > 3 ? 0.31 : 0.27) : box.h * 0.5 - 3))) return { angle: 0, every, lines: level as string[][], room: levelRoom(look, most), left: 0 };
 	const apart = (size: number): number => interval ?? Math.max(1, Math.ceil(size / slot - 0.02));
 	const leaning = apart(height * Math.SQRT2);
 	// Labels that are left out do not count.
 	const drawn = shown.map((text, i) => (i % leaning ? '' : text));
-	const measure = scene ? widthOf : pointWidth;
+	const measure = free ? widthOf : pointWidth;
 	const long = Math.max(0, ...drawn.map((text) => measure(text, look)));
-	const room = MARGIN - 0.5 + height * (scene ? 1.65 : 1.78) + long * LEAN;
+	const room = MARGIN - 0.5 + height * (free ? 1.65 : 1.78) + long * LEAN;
 	// No turned label may start outside the chart; an axis that starts with a point is moved by the longest one.
 	const left = 21.7 + (between ? Math.max(...drawn.slice(0, 60).map((text, i) => widthOf(text, look) * LEAN - slot * (i + 0.5))) : long * LEAN);
-	if (room <= (scene ? box.h * 0.535 : box.h / 2 + 5.2) && left <= box.w * 0.453 && (typeof turn === 'function' ? turn(left) : turn)) return { angle: 45, every: leaning, lines: shown.map((text) => [text]), room, left };
+	if (room <= (free ? box.h * 0.535 : box.h / 2 + 5.2) && left <= box.w * 0.453 && (typeof turn === 'function' ? turn(left) : turn)) return { angle: 45, every: leaning, lines: shown.map((text) => [text]), room, left };
 	const fits = Math.max(1, Math.floor((own - 2.5) / height));
 	const each = apart(height + 5);
 	const upright = shown.map((text, i) => (i % each ? '' : text));
 	// Labels of up to two fifths of the chart keep their length, and longer ones are broken at the length of their longest word.
-	// Flat charts keep only the length of labels in tall charts.
+	// Flat charts counted in pixels keep only the length of labels in tall charts.
 	// Those that hang into the plot area may take half of the chart.
-	const half = Math.max(10, box.h * 0.5 - (scene || hanging ? 11 : 15));
-	const parts = upright.flatMap((text) => (hanging ? fold(text, half, look) : long <= (scene ? box.h * 0.45 : box.h < 315 ? 0 : box.h * 0.55) ? [text] : text.split(/\s+/)));
+	const half = Math.max(10, box.h * 0.5 - (free || hanging ? 11 : 15));
+	const parts = upright.flatMap((text) => (hanging ? fold(text, half, look) : long <= (scene ? box.h * 0.45 : free ? box.h * 0.39 : box.h < 315 ? 0 : box.h * 0.55) ? [text] : text.split(/\s+/)));
 	const length = Math.min(half, Math.max(0, ...parts.map((part) => measure(part, look))));
 	const lines = upright.map((text) => (text ? fitLines(text, length, look, fits) : ['']));
-	const drawnLength = scene || hanging ? length : lines.flat().reduce((most, line) => Math.max(most, measure(line, look)), 0);
-	return { angle: 90, every: each, lines, room: (scene ? 15.5 : 19.5) + drawnLength, left: 0 };
+	const drawnLength = free || hanging ? length : lines.flat().reduce((most, line) => Math.max(most, measure(line, look)), 0);
+	return { angle: 90, every: each, lines, room: (free ? 15.5 : 19.5) + drawnLength, left: 0 };
 }
 /** At most `most` lines of a text; what does not fit is left out with "...". */
 export function fitLines(text: string, room: number, look: TextLook, most: number): string[] {
@@ -323,7 +338,7 @@ export const keyAt = (textAt: number, key: number, look: TextLook): number => Ma
 export const pieSize = ({ w, h }: Pick<Box, 'w' | 'h'>, squash = 1): number => Math.min(w * 0.88 - 18.5, (h * 0.8667 - 15) / squash);
 /** Diameter of the web of a radar chart with labels around it. Excel breaks them for a first web, and keeps the room they need then; `low` is how far too little height pushes the web down. */
 export function radarSize({ w, h }: Pick<Box, 'w' | 'h'>, look: TextLook, labels: readonly string[]): { size: number; low: number } {
-	if (!look.graph) {
+	if (look.counted) {
 		// Counted in pixels: the lines above the web, which is never smaller than a line, and those beside it.
 		const [wide, tall, line] = [w * PIXELS, h * PIXELS, Math.ceil(heightOf(look) * PIXELS + 0.4)];
 		const broken = (room: number): string[][] => labels.map((text) => fold(text, Math.max(line, room), look, 20, pixelWidth));
@@ -339,8 +354,9 @@ export function radarSize({ w, h }: Pick<Box, 'w' | 'h'>, look: TextLook, labels
 	const widest = Math.max(0, ...broken.flat().map((line) => widthOf(line, look)));
 	const most = Math.max(1, ...broken.map((lines) => lines.length));
 	const line = heightOf(look);
-	const high = h * 0.9365 - 28.5 - line * (3.1 + (most - 1) * 2.15);
-	return { size: Math.max(10, Math.min(w - 20 - line * 2 - widest * 2, high)), low: Math.min(h * 0.3, Math.max(0, 10 - high) / 2) };
+	const [edge, side, first, next] = look.graph ? [28.5, 20 + line * 2, 3.1, 2.15] : [37.5, 44, 2, 2.2];
+	const high = h * 0.9365 - edge - line * (first + (most - 1) * next);
+	return { size: Math.max(10, Math.min(w - side - widest * 2, high)), low: Math.min(h * 0.3, Math.max(0, 10 - high) / 2) };
 }
 /** Lines of such a label beside a web of a size: broken again for the room that is left. */
 export const webLabel = (text: string, wide: number, size: number, look: TextLook): string[] => fold(text, Math.max(look.size * 2, (wide - size) / 2 - 3), look);

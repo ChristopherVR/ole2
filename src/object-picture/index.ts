@@ -31,6 +31,11 @@ export interface ObjectPictureSource {
 	icon?: boolean | undefined;
 	/** Text below an icon; the name of the file or of its type when left out. */
 	caption?: string | undefined;
+	/**
+	 * Resolution of the screen, from 48 to 960; 96 when left out. Excel lays out charts that Excel 2007 or later
+	 * never saved in its pixels. As `screenDpi` of a workbook.
+	 */
+	dpi?: number | undefined;
 }
 
 const EXTENSIONS: readonly [ObjectIcon, RegExp][] = [
@@ -80,12 +85,13 @@ const isGraph = (data: Uint8Array): boolean => {
 	return stream !== undefined && stream.length > 6 && stream[4] === 0x80 && stream[5] === 0x06;
 };
 
-function drawContents(data: Uint8Array, kind: ObjectIcon, chart: boolean, shape: PictureSize | undefined): Uint8Array | undefined {
+function drawContents(data: Uint8Array, kind: ObjectIcon, chart: boolean, shape: PictureSize | undefined, dpi: number): Uint8Array | undefined {
 	const size = shape ?? { width: 360, height: 216 };
 	if (kind !== 'workbook') return storedThumbnail(data);
 	if (data[0] !== 0xd0) return storedThumbnail(data);
 	if (isGraph(data)) return drawGraphChart(readCompoundFileStream(data, ['Workbook'])!, size);
 	const workbook = new XlsDocument(data);
+	workbook.screenDpi = dpi;
 	const active = workbook.sheets[workbook.workbook.activeSheet] ?? workbook.sheets[0];
 	if (chart || active?.kind === 'chart') {
 		const shown = shownChart(workbook);
@@ -101,7 +107,8 @@ function drawContents(data: Uint8Array, kind: ObjectIcon, chart: boolean, shape:
  * its proportions.
  */
 export function drawObjectPicture(source: ObjectPictureSource, shape?: PictureSize): Uint8Array {
-	const { data, path, fileName, progId, chart = false, icon = false, caption } = source;
+	const { data, path, fileName, progId, chart = false, icon = false, caption, dpi = 96 } = source;
+	if (!(dpi >= 48 && dpi <= 960)) throw new RangeError('dpi');
 	const name = path ?? fileName;
 	if (name !== undefined || !data) return drawIcon(kindOfName(name ?? ''), caption ?? baseName(name ?? ''), path !== undefined, shape);
 	let kind: ObjectIcon = 'file';
@@ -110,7 +117,7 @@ export function drawObjectPicture(source: ObjectPictureSource, shape?: PictureSi
 		const type = typeOf(data);
 		if (type) ({ kind, name: label } = type);
 		if (chart || (type?.stream === 'WORKBOOK' && isGraph(data))) [kind, label] = [chart ? 'chart' : 'workbook', chart ? 'Microsoft Excel Chart' : 'Microsoft Graph Chart'];
-		const drawn = icon ? undefined : drawContents(data, chart ? 'workbook' : kind, chart, shape);
+		const drawn = icon ? undefined : drawContents(data, chart ? 'workbook' : kind, chart, shape, dpi);
 		if (drawn) return drawn;
 	} catch {
 		// A file this package cannot read, such as an encrypted one, is still embedded.

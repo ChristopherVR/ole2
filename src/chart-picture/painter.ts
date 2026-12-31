@@ -261,10 +261,14 @@ export class ChartPainter {
 
 	// --- text -------------------------------------------------------------------
 
+	/** Whether the layout follows the rules measured on a screen of 96 dpi; those of other resolutions were measured at 192. */
+	get counted(): boolean {
+		return this.chart.earlierLayout === true && !this.source.graph && (this.source.dpi ?? 96) === 96;
+	}
 	/** How a text looks: its own font, or else that of the chart. */
 	look(font: XlsChartFont | undefined, bold = false): TextLook {
 		const own = font ?? this.chart.font;
-		const graph = this.source.graph && this.chart.earlierLayout ? { graph: true as const } : {};
+		const graph = this.source.graph && this.chart.earlierLayout ? { graph: true as const } : this.counted ? { counted: true as const } : {};
 		if (!own) return { size: 10, bold, ...graph };
 		const { name, size, italic, rgb, effects } = own;
 		return { size: Math.max(1, Math.min(200, size || 10)), bold: font ? font.bold : bold || own.bold, ...(italic ? { italic } : {}), ...(name ? { face: name } : {}), ...(rgb ? { rgb } : {}), ...(effects ? { effects } : {}), ...graph };
