@@ -316,17 +316,13 @@ function mapSelection(ctx: StoryContext, e: CpEdit): Uint8Array | null {
 	return out;
 }
 
-function mapTextServices(plc: RawPlc, e: CpEdit): RawPlc {
-	return {
-		data: plc.data,
-		cps: plc.cps.map((cp, i) => {
-			const d = plc.data[i];
-			if (!d) return shiftLast(cp, e, 0);
-			const length = new DataView(d.buffer, d.byteOffset, d.byteLength).getInt32(8, true);
-			if (cp < e.at + e.removed && cp + length > e.at) refuse('text-services-data');
-			return cp >= e.at + e.removed ? cp + e.inserted - e.removed : cp;
-		}),
-	};
+/** What an input method knows of text it wrote ([MS-DOC] Plcfuim). It goes when its text changes. */
+function mapTextServices(plc: RawPlc, e: CpEdit): RawPlc | undefined {
+	const kept = plc.data.map((data, i) => ({ data, cp: plc.cps[i]! })).filter(({ data, cp }) => {
+		const length = new DataView(data.buffer, data.byteOffset, data.byteLength).getInt32(8, true);
+		return cp >= e.at + e.removed || cp + length <= e.at;
+	});
+	return kept.length ? { data: kept.map((k) => k.data), cps: [...kept.map((k) => shiftLast(k.cp, e, 0)), shiftLast(plc.cps.at(-1)!, e, 0)] } : undefined;
 }
 
 /** The cache of table characters, written in its "undefined" form ([MS-DOC] 2.8.29). */
@@ -436,7 +432,10 @@ function shiftOnce(ctx: StoryContext, edit: CpEdit): TableUpdates {
 	const summary = readPlc(ctx, SUMMARY_PLC, 4);
 	if (summary) out.set(SUMMARY_PLC, writePlc(mapSummary(summary, edit), 4));
 	const services = readPlc(ctx, TEXT_SERVICES, 20);
-	if (services) out.set(TEXT_SERVICES, writePlc(mapTextServices(services, edit), 20));
+	if (services) {
+		const mapped = mapTextServices(services, edit);
+		out.set(TEXT_SERVICES, mapped ? writePlc(mapped, 20) : null);
+	}
 	if (ctx.pair(SELECTION).lcb) out.set(SELECTION, mapSelection(ctx, edit));
 	if (ctx.pair(TABLE_CHARACTER_CACHE).lcb) {
 		const main = ctx.extents.main.length + (edit.story === 'main' ? edit.inserted - edit.removed : 0);

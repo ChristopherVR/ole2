@@ -55,6 +55,20 @@ describe('files of other programs', () => {
 		}
 	});
 
+	it('drops what an input method knows of text that changes', () => {
+		const d = createDoc();
+		d.replaceRange(0, 0, 'first second');
+		const plc = new Uint8Array(4 * 3 + 2 * 20), v = view(plc);
+		[0, 6, 13].forEach((cp, i) => v.setInt32(i * 4, cp, true));
+		[5, 6].forEach((length, i) => v.setInt32(12 + i * 20 + 8, length, true));
+		const changed = new DocDocument(writeEdit(openEditSource(d.getBytes()), { tables: new Map([[110, plc]]) }));
+		const left = () => openEditSource(changed.getBytes()).ctx.plc(110, 20)?.cps;
+		changed.replaceRange(1, 2, 'III');
+		expect(left()).toEqual([8, 15]);
+		changed.replaceRange(9, 9, 'x');
+		expect(left()).toBeUndefined();
+	});
+
 	it('leaves out the entries that Word keeps for later text boxes', () => {
 		const d = createDoc();
 		d.addShape(0, { type: 'textBox', widthTwips: 2000, heightTwips: 1000, text: 'one' });
