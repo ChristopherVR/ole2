@@ -13,7 +13,10 @@ import { VsdError, type VsdShapeData } from './vsd-reader.js';
 import { readVsdRecordLinks } from './vsd-records.js';
 import {
 	isHeedlessVsdStyle,
+	isPlainVsdLine,
 	isRightAngledVsdStyle,
+	isVsdRouteBeside,
+	isVsdSideCrossed,
 	vsdRoute,
 	vsdRouteRecords,
 	vsdRouteTouches,
@@ -726,9 +729,7 @@ export function planVsdRoute(
 	if (begin && end && begin.shapeId === end.shapeId) return refuseRoute();
 	const own = connectorId === undefined ? 0 : numberCell(sheets, connectorId, 'ShapeRouteStyle');
 	const style = own || numberCell(sheets, 0, 'RouteStyle');
-	// Ends that are not glued were measured for right-angled lines.
 	const isSingle = !begin || !end;
-	if (isSingle && !isRightAngledVsdStyle(style)) return refuseRoute();
 	const target = (item: VsdConnection | undefined, cell: number): VsdRouteTarget =>
 		item ? targetOf(sheets, item, stored) : freeTargetOf(sheets, connectorId, cell);
 	const [from, to] = [target(begin, 0), target(end, 2)];
@@ -755,9 +756,47 @@ export function planVsdRoute(
 	/** A joined shape with the places where other connectors leave it. */
 	const leftBy = (end: VsdRouteTarget): VsdRouteTarget => (end.at || end.free ? end : { ...end, box: vsdObstacle(end.box, paths) });
 	const route = vsdRoute(leftBy(from), leftBy(to), style, obstacles, spacing, pieces);
-	if (route?.known) return { path: route.path };
+	// In tree and flowchart styles other connectors change the way to an end that is not glued. No rule for that was found.
+	// Between right angles they change where it leaves a whole shape.
+	const isTurned = isSingle && !isPlainVsdLine(style) && !!route?.known && turnsLooseVsdEnd(route.path, from, to, isRightAngledVsdStyle(style), [
+		...others.flatMap(({ path, ends: joined }) => extentOf(path, joined.length)),
+		...unknownLines(sheets, new Set([connectorId, ...lines.map(({ id }) => id)]), ends),
+	]);
+	if (route?.known && !isTurned) return { path: route.path };
+	if (route?.known) return { path: route.path, reason: 'obstructed-connector' };
 	const reason: Reason = route?.obstructed ? 'obstructed-connector' : 'glued-connector';
 	return { path: (route ?? vsdSimpleRoute(from, to)).path, reason };
+}
+
+/** Whether other connectors may change the way to an end that is not glued. */
+function turnsLooseVsdEnd(path: readonly VsdRoutePoint[], from: VsdRouteTarget, to: VsdRouteTarget, isRightAngled: boolean, pieces: readonly VsdBox[]): boolean {
+	if (!isRightAngled) return isVsdRouteBeside(path, [from.box, to.box], pieces);
+	const whole = from.free ? to : from;
+	return !whole.at && isVsdSideCrossed(path, whole.box, whole === from, pieces);
+}
+
+/** Where a connector may run. One with an end that is not glued can turn within its corners. */
+function extentOf(path: readonly VsdRoutePoint[], glued: number): VsdBox[] {
+	const boxes = vsdPathBoxes(path);
+	return glued === 2 || !boxes.length ? boxes : [boxes.reduce((a, b) => ({
+		left: Math.min(a.left, b.left), right: Math.max(a.right, b.right), bottom: Math.min(a.bottom, b.bottom), top: Math.max(a.top, b.top),
+	}))];
+}
+
+/** Where connectors run that do not take part in the rules for lanes, such as those with an end that is not glued. One that
+ * is joined to the same shape moves with it, so it may be anywhere. */
+function unknownLines(sheets: VsdPageSheets, known: ReadonlySet<number | undefined>, ends: readonly number[]): VsdBox[] {
+	return sheets.shapes.flatMap(({ id, endpoints, kind }) => {
+		if (!endpoints || kind === 'guide' || known.has(id)) return [];
+		const sheet = sheets.get(id);
+		const glue = readVsdGlue(sheet);
+		// One between two shapes is led later, and does not count before.
+		if (glue.some(({ shapeId }) => ends.includes(shapeId))) return glue.length === 2 ? [] : [{ left: -Infinity, right: Infinity, bottom: -Infinity, top: Infinity }];
+		const { width = 0, height = 0 } = sheet.shape.transform ?? {};
+		const { toPage } = vsdPlaceOf(sheets, sheet, true);
+		const path = (readVsdDrawnPath(sheet)?.path ?? [{ x: 0, y: 0 }, { x: width, y: height }]).map(({ x, y }) => toPage(x, y));
+		return extentOf(path, glue.length);
+	});
 }
 
 /** The place of an end that is not glued. */

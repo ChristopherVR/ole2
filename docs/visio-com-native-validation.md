@@ -426,6 +426,17 @@ All of these were compared with Visio 16.
   out past the side ahead by `LineToNode`, along it to its middle and back. 1.2.0 often drew one straight line. Of 4,200
   connectors, the last 1,000 made after the rule was final, 4,096 were written and none differed. 143 of them are in
   `led-point-shape.json`.
+- **Ends that are not glued.** Styles other than right-angled follow the same rules as between two shapes, with an end
+  without a size. Another connector does not move straight lines. It moves lines of tree and flow styles, and between
+  right angles the place where a line leaves a whole shape. Of the last 2,000 connectors, in all styles and half of them
+  beside other shapes, none that was written differed. From drawings that Visio saved a shape was moved on about 1,500
+  pages, 960 of them with another connector: about 600 lines were written and none differed. 1.2.0 wrote 8 wrongly, all
+  beside another connector.
+- **Networks and nearly level sides.** Networks (`RouteStyle` 9) had been taken for right-angled lines. 1.2.0 wrote 88 of
+  4,950 new networks from connection points wrongly; the kinds that differed are refused now. 5,900 connectors were made
+  with sides that are nearly level or shapes that hardly face each other, half of them on a grid of 1/16 inch. 1.2.0 wrote
+  about 30 of them wrongly. After each round the kinds that differed were refused, and the last round of 1,100 still had
+  one, which is refused too. `led-loose.json` holds 1,113 samples of all this.
 - **Pages with several connectors.** 750 pages were drawn event by event in Visio and by this package, again with new
   numbers: 2,883 of 3,027 new connectors, 1,294 of 1,330 moves of shapes, 333 changes of `ConFixedCode`, 118 deleted
   connectors and 122 of 123 changes of the order came out as in Visio, the others were refused, and none differed. For the
