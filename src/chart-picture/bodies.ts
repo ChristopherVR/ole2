@@ -1,129 +1,119 @@
 /**
- * How Excel lights the bodies of 3-D charts, measured on its own pictures.
- * Their lights are fixed: the one a file names shows only in flat charts and in
- * legends. Materials change the brightness and what one can see through.
+ * How Excel shapes and lights the bodies of 3-D charts, measured on its own
+ * pictures. One lamp is fixed to the chart: the lights a file names show only in
+ * flat charts and in legends. Materials do the same as there.
  *
  * @module chart-picture/bodies
  */
 
-import type { XlsChartEffects } from '../legacy-excel-chart-effects.js';
+import type { XlsChartBevel, XlsChartEffects } from '../legacy-excel-chart-effects.js';
 import type { EmfCanvas, Point } from './emf-canvas.js';
-import { reliefOf, type Rgb } from './lighting.js';
-import { boundsOf, darker, isStyled, paler, plain, styled, type Fill, type PlainFill } from './paint.js';
+import type { Surface } from './lighting.js';
+import { boundsOf, darker, isStyled, recolored, styled, type Fill } from './paint.js';
 import { blur, coverLine, coverPolygon } from './raster.js';
 
 /** A direction in the picture: to the right, up and towards the viewer. */
 export type Direction = readonly [right: number, up: number, towards: number];
-
-/** Brightness and share of the colour of a face seen from the front, and of one seen from the side; the rest is white. */
-const MATERIALS: Readonly<Record<string, readonly [front: number, steep: number, solid: number, thin: number]>> = {
-	legacyMetal: [0.675, 0.675, 1, 1],
-	metal: [1, 1, 1, 0.75],
-	translucentPowder: [1, 1, 0.58, 0.11],
-	powder: [1.12, 0.75, 0.42, 0.35],
-	dkEdge: [1, 0.5, 1, 1],
-	softEdge: [1, 1, 1, 0.71],
-	clear: [1, 1, 0.18, 0.72],
-	flat: [1, 1.17, 1, 1],
-};
-/** Materials whose rest is what lies behind them. */
-const CLEAR = ['translucentPowder', 'clear'];
-/** Whether only the edges of a body are drawn. */
-export const isWire = (effects: XlsChartEffects | undefined): boolean => effects?.material === 'legacyWireframe';
-
-/** Fill of a face as bright as `by`; `towards` is 1 when one looks straight at it. */
-export function bodyFill(fill: Fill, effects: XlsChartEffects | undefined, by: number, towards: number): Fill | undefined {
-	if (isWire(effects)) return undefined;
-	const look = effects?.material !== undefined && Object.hasOwn(MATERIALS, effects.material) ? MATERIALS[effects.material]! : undefined;
-	if (!look) return darker(fill, by);
-	const share = Math.min(1.3, (1 - Math.max(0, Math.min(1, towards))) ** 2 / 0.45);
-	const [front, steep, solid, thin] = look;
-	const { base, opacity } = isStyled(fill) ? fill : { base: fill, opacity: 1 };
-	const color = darker(base, by * (front + (steep - front) * share)) as PlainFill;
-	const own = Math.max(0.05, Math.min(1, solid + (thin - solid) * share));
-	return CLEAR.includes(effects!.material!) ? styled(color, opacity * own) : styled(paler(color, 1 - own), opacity);
-}
-
-/** Brightness of a rounded column, bar or cone where its surface looks into a direction. */
-export const roundLight = ([, up, towards]: Direction): number => 0.31 + 0.76 * Math.sqrt(Math.max(0, towards) ** 2 + 0.3 * up ** 2);
-/** The same for a 3-D pie, whose light comes from the left; `angle` runs clockwise from the back, `up` is the height of the direction. */
-export const pieLight = (angle: number, up = 0): number => Math.min(1.15, 0.39 + 0.53 * Math.max(0, Math.cos(angle - 4.1) * Math.sqrt(1 - up ** 2) + up));
-
-const direction = (parts: readonly number[]): Direction => {
+export const direction = (parts: readonly number[]): Direction => {
 	const length = Math.hypot(...parts) || 1;
 	return parts.map((part) => part / length) as unknown as Direction;
 };
-/** One visible face of a block: its corners in the picture, its direction and that of the faces beyond its edges. */
-export interface BlockFace {
-	points: readonly Point[];
+
+/** Whether only the edges of a body are drawn. */
+export const isWire = (effects: XlsChartEffects | undefined): boolean => effects?.material === 'legacyWireframe';
+
+/** Fill of a face that looks into a direction. */
+export function bodyFill(fill: Fill, effects: XlsChartEffects | undefined, surface: Surface, [right, up, towards]: Direction): Fill | undefined {
+	if (isWire(effects)) return undefined;
+	const { base, opacity } = isStyled(fill) ? fill : { base: fill, opacity: 1 };
+	return styled(recolored(base, (color) => surface(color, right, up, towards, opacity)), surface([0, 0, 0], right, up, towards, opacity)[3]);
+}
+/** Where the lamp over a 3-D pie is, from wherever one looks at it. */
+export const PIE_LAMP: Direction = [-1, 1, 1];
+
+/** Part of the surface of a body: its corners and direction, across, along and behind. */
+export interface Patch {
+	points: readonly Direction[];
 	normal: Direction;
-	beyond: readonly Direction[];
+	/** Narrow parts of a rounded edge take one colour of the fill. */
+	small?: true;
 }
-/** Cut the corners of a polygon by a curve. */
-function rounded(points: readonly Point[], by: number): Point[] {
-	return points.flatMap((corner, i): Point[] => {
-		const ends = [points.at(i - 1)!, points[(i + 1) % points.length]!].map((other): Point => {
-			const length = Math.hypot(other[0] - corner[0], other[1] - corner[1]) || 1;
-			const share = Math.min(0.5, by / length);
-			return [corner[0] + (other[0] - corner[0]) * share, corner[1] + (other[1] - corner[1]) * share];
-		}) as [Point, Point];
-		return Array.from({ length: 5 }, (_, k): Point => {
-			const t = k / 4;
-			return [0, 1].map((axis) => ends[0][axis]! * (1 - t) ** 2 + corner[axis]! * 2 * t * (1 - t) + ends[1][axis]! * t ** 2) as unknown as Point;
+/** How far a rounded edge reaches over the end of a body and down its sides. */
+export interface Edge {
+	inwards: number;
+	down: number;
+}
+interface Rim {
+	at: readonly [number, number];
+	to: readonly [number, number];
+}
+/** The outline of a body across its length, moved inwards. */
+function rimOf([a, b]: readonly [number, number], round: boolean, radius: number, inwards: number, steps: number): Rim[] {
+	const ring = (count: number, map: (cos: number, sin: number) => Rim): Rim[] => Array.from({ length: count }, (_, i) => map(Math.cos((i / count) * 2 * Math.PI), Math.sin((i / count) * 2 * Math.PI)));
+	if (round) return ring(64, (cos, sin) => ({ at: [cos * Math.max(0, a - inwards), sin * Math.max(0, b - inwards)], to: [cos, sin] }));
+	const own = Math.max(0, radius - inwards);
+	const middle = [a - Math.max(radius, inwards), b - Math.max(radius, inwards)] as const;
+	return [0, 1, 2, 3].flatMap((corner) => {
+		const [x, y] = ([[1, 1], [-1, 1], [-1, -1], [1, -1]] as const)[corner]!;
+		return Array.from({ length: steps + 1 }, (_, i): Rim => {
+			const angle = ((corner + i / steps) * Math.PI) / 2;
+			const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+			return { at: [x * middle[0] + cos * own, y * middle[1] + sin * own], to: [cos, sin] };
 		});
 	});
 }
-/** The outline around some points. */
-function hull(points: readonly Point[]): Point[] {
-	const sorted = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-	const half = (list: readonly Point[]): Point[] => {
-		const out: Point[] = [];
-		for (const point of list) {
-			while (out.length > 1) {
-				const [a, b] = [out.at(-2)!, out.at(-1)!];
-				if ((b[0] - a[0]) * (point[1] - a[1]) - (b[1] - a[1]) * (point[0] - a[0]) > 1e-9) break;
-				out.pop();
-			}
-			out.push(point);
-		}
-		return out.slice(0, -1);
-	};
-	return [...half(sorted), ...half([...sorted].reverse())];
+/** A column of `half` its width and depth from `start` to `end`, whose long edges and whose top and foot can be rounded. */
+export interface Body {
+	half: readonly [number, number];
+	start: number;
+	end: number;
+	round: boolean;
+	radius: number;
+	top: Edge | undefined;
+	foot: Edge | undefined;
+	/** Parts of a quarter of a circle. */
+	steps: number;
 }
-/** Draw a block whose edges are bevelled. Returns false when it is too large to be drawn point by point. */
-export function drawBlock(canvas: EmfCanvas, faces: readonly BlockFace[], fill: Fill, effects: XlsChartEffects): boolean {
-	const { bevel } = effects;
-	if (!bevel || !faces.length) return false;
-	const outline = rounded(hull(faces.flatMap(({ points }) => points)), Math.min(bevel.width, bevel.height) * 0.8);
-	// Excel rounds the edges of blocks whatever the kind of the bevel.
-	const relief = reliefOf({ ...bevel, type: 'circle' });
-	const base = plain(fill);
-	const parts = [0, 2, 4].map((at) => Number.parseInt(base.slice(at, at + 2), 16) / 255);
-	const known = faces.map((face) => {
-		const area = face.points.reduce((sum, [x, y], i) => sum + x * face.points[(i + 1) % face.points.length]![1] - face.points[(i + 1) % face.points.length]![0] * y, 0);
-		return { ...face, lines: face.points.map(([x, y], i) => {
-			const [bx, by] = face.points[(i + 1) % face.points.length]!;
-			const length = (Math.hypot(bx - x, by - y) || 1) * Math.sign(area || 1);
-			return [-(by - y) / length, (bx - x) / length, x, y] as const;
-		}) };
-	});
-	return canvas.pixels(outline, ([x, y]): Rgb => {
-		let best = known[0]!;
-		let depth = -Infinity;
-		let distances: number[] = [];
-		for (const face of known) {
-			const own = face.lines.map(([nx, ny, px, py]) => (x - px) * nx + (y - py) * ny);
-			const least = Math.min(...own);
-			if (least > depth) [best, depth, distances] = [face, least, own];
-		}
-		const normal = [...best.normal];
-		distances.forEach((distance, i) => {
-			const slope = Math.max(-1, Math.min(1, relief(Math.max(0, distance))));
-			best.beyond[i]!.forEach((part, axis) => (normal[axis]! += part * slope));
+export function bodyMesh({ half, start, end, round, radius, top, foot, steps }: Body): Patch[] {
+	const way = end < start ? -1 : 1;
+	const out: Patch[] = [];
+	const rings: { rim: Rim[]; at: number; flat: number; up: number }[] = [];
+	const edge = ({ inwards, down }: Edge, at: number, up: 1 | -1): typeof rings =>
+		Array.from({ length: steps + 1 }, (_, i) => {
+			const angle = (i / steps) * (Math.PI / 2);
+			const [flat, high] = [Math.cos(angle) / Math.max(1e-9, inwards), Math.sin(angle) / Math.max(1e-9, down)];
+			const length = Math.hypot(flat, high);
+			return { rim: rimOf(half, round, radius, inwards * (1 - Math.cos(angle)), steps), at: at - up * way * down * (1 - Math.sin(angle)), flat: flat / length, up: (up * way * high) / length };
 		});
-		const by = roundLight(direction(normal));
-		return parts.map((part) => Math.min(1, part * by)) as unknown as Rgb;
-	}, isStyled(fill) ? fill.opacity : 1);
+	const straight = (at: number) => ({ rim: rimOf(half, round, radius, 0, steps), at, flat: 1, up: 0 });
+	rings.push(...(foot ? edge(foot, start, -1).reverse() : [straight(start)]), ...(top ? edge(top, end, 1) : [straight(end)]));
+	const place = ({ at }: Rim, along: number): Direction => [at[0], along, at[1]];
+	for (let r = 0; r + 1 < rings.length; r++) {
+		const [low, high] = [rings[r]!, rings[r + 1]!];
+		const level = low.flat === 1 && high.flat === 1;
+		low.rim.forEach((from, i) => {
+			const next = (i + 1) % low.rim.length;
+			const [to, over, back] = [low.rim[next]!, high.rim[next]!, high.rim[i]!];
+			const side = Math.hypot(from.at[0] - to.at[0], from.at[1] - to.at[1]) + Math.hypot(back.at[0] - over.at[0], back.at[1] - over.at[1]);
+			if (side < 1e-9) return;
+			const [x, y] = [from.to[0] + to.to[0], from.to[1] + to.to[1]];
+			const flat = Math.hypot(x, y) || 1;
+			// The sides of a body without round edges meet in its corners.
+			const long = !round && (i + 1) % (steps + 1) === 0;
+			const [nx, ny] = long ? [from.to[0], from.to[1]] : [x / flat, y / flat];
+			const [out1, up] = [(low.flat + high.flat) / 2, (low.up + high.up) / 2];
+			out.push({ points: [place(from, low.at), place(to, low.at), place(over, high.at), place(back, high.at)], normal: direction([nx * out1, up, ny * out1]), ...(level && long ? {} : { small: true }) });
+		});
+	}
+	const [first, last] = [rings[0]!, rings.at(-1)!];
+	out.push({ points: first.rim.map((item) => place(item, first.at)), normal: [0, -way, 0] }, { points: last.rim.map((item) => place(item, last.at)), normal: [0, way, 0] });
+	return out;
+}
+/** Edges of a bevel for a body, which Excel makes round whatever the kind of the bevel. */
+export function edgeOf(bevel: XlsChartBevel | undefined, most: number, long: number, scale: number): Edge | undefined {
+	if (!bevel) return undefined;
+	const [inwards, down] = [Math.min(most, bevel.width * scale), Math.min(most, long, bevel.height * scale)];
+	return inwards > 0 && down > 0 ? { inwards, down } : undefined;
 }
 
 /** Shadow of a body on the floor under it: Excel counts only its blur, and draws it around the foot. `squash` is how flat the floor looks. */

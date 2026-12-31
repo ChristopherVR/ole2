@@ -37,6 +37,19 @@ const DASHES: Partial<Record<XlsChartLine['style'], readonly number[]>> = {
 	dashDot: [6, 2.5, 1.5, 2.5],
 	dashDotDot: [6, 2.5, 1.5, 2.5, 1.5, 2.5],
 };
+/** Dashes and gaps of DrawingML in widths of the line. */
+const PRESET_DASHES: Readonly<Record<string, readonly number[]>> = {
+	dot: [1, 3],
+	dash: [4, 3],
+	lgDash: [8, 3],
+	dashDot: [4, 3, 1, 3],
+	lgDashDot: [8, 3, 1, 3],
+	lgDashDotDot: [8, 3, 1, 3, 1, 3],
+	sysDash: [3, 1],
+	sysDot: [1, 1],
+	sysDashDot: [3, 1, 1, 1],
+	sysDashDotDot: [3, 1, 1, 1, 1, 1],
+};
 /** Automatic axes, gridlines and frames. */
 export const HAIRLINE: Stroke = { rgb: '000000', width: 0.25 };
 /** Automatic border of a series. */
@@ -101,6 +114,12 @@ export class ChartPainter {
 		}));
 		this.series.sort((a, b) => a.order - b.order);
 	}
+	/** Where the file puts the plot area. `inner` of the place tells whether the labels of its axes stand outside. */
+	get placed(): Box | undefined {
+		const { frame } = this;
+		const place = this.chart.plotArea.place;
+		return place?.width && place.height ? { x: frame.x + place.x * frame.w, y: frame.y + place.y * frame.h, w: place.width * frame.w, h: place.height * frame.h } : undefined;
+	}
 	groupOf(series: Drawn): XlsChartGroup {
 		return this.chart.groups[series.group]!;
 	}
@@ -155,8 +174,10 @@ export class ChartPainter {
 		if (!line) return fallback && effects ? { ...fallback, effects } : fallback;
 		if (line.style === 'none') return undefined;
 		const gray = { darkGray: '404040', mediumGray: '808080', lightGray: 'C0C0C0' }[line.style as string];
-		const dash = DASHES[line.style];
-		return { rgb: line.rgb ?? gray ?? fallback?.rgb ?? '000000', width: line.width ?? LINE_WIDTH[line.weight], ...(dash ? { dash } : {}), ...(line.transparency ? { opacity: 1 - line.transparency } : {}), ...(effects ? { effects } : {}) };
+		const width = line.width ?? LINE_WIDTH[line.weight];
+		const preset = line.dash !== undefined && Object.hasOwn(PRESET_DASHES, line.dash) ? PRESET_DASHES[line.dash] : undefined;
+		const dash = preset?.map((length) => length * width) ?? DASHES[line.style];
+		return { rgb: line.rgb ?? gray ?? fallback?.rgb ?? '000000', width, ...(dash ? { dash } : {}), ...(line.transparency ? { opacity: 1 - line.transparency } : {}), ...(effects ? { effects } : {}) };
 	}
 	/** The frame of an element: its fill, border and effects. */
 	area(format: XlsChartAreaFormat, { x, y, w, h }: Box, fallback?: string): void {

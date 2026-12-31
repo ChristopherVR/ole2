@@ -5,17 +5,17 @@
  */
 
 import type { XlsChartEffects } from '../legacy-excel-chart-effects.js';
-import { bodyFill, drawFloorShadow, isWire, pieLight } from './bodies.js';
-import { reliefOf } from './lighting.js';
+import { bodyFill, drawFloorShadow, edgeOf, isWire, PIE_LAMP, type Direction, type Edge } from './bodies.js';
+import { bodySurface } from './lighting.js';
 import type { XlsChartGroup } from '../legacy-excel-chart-read.js';
 import type { XlsLabelPosition } from '../legacy-excel-chart-parts-read.js';
 import { niceScale, Scale } from './axis-scale.js';
 import type { Fill, Frame, Point, Stroke } from './emf-canvas.js';
 import { pieSize, radarSize, webLabel } from './earlier-layout.js';
 import { heightOf } from './layout.js';
-import { darker } from './paint.js';
+import { darker, isStyled, plain } from './paint.js';
 import { HAIRLINE, THIN, type Box, type ChartPainter, type Drawn, type Side } from './painter.js';
-import { reachOf, sideOf } from './plot-area.js';
+import { PLACED_GAP, reachOf, sideOf } from './plot-area.js';
 import { PIXELS, pixelWidth } from './screen-widths.js';
 
 const TURN = Math.PI * 2;
@@ -35,6 +35,8 @@ interface Disc {
 	/** Height of the ellipse in relation to its width, and thickness below it. */
 	squash: number;
 	thick: number;
+	/** Width of the plot area, on which the size of bevels depends. */
+	room: number;
 }
 
 /** Draw a pie, doughnut, pie of pie or bar of pie. */
@@ -42,7 +44,8 @@ interface Disc {
 function drawBack(p: ChartPainter): void {
 	p.area(p.chart.plotArea, p.plot);
 }
-export function drawPie(p: ChartPainter, box: Box, group: XlsChartGroup, series: readonly Drawn[]): void {
+export function drawPie(p: ChartPainter, room: Box, group: XlsChartGroup, series: readonly Drawn[]): void {
+	const box = p.placed ?? room;
 	const rings = group.type === 'doughnut' ? series : series.slice(0, 1);
 	const first = rings[0];
 	if (!first) return;
@@ -50,16 +53,20 @@ export function drawPie(p: ChartPainter, box: Box, group: XlsChartGroup, series:
 		drawSplitPie(p, box, group, first);
 		return;
 	}
+	const earlier = p.chart.earlierLayout && !p.placed;
 	const furthest = Math.max(0, ...rings.flatMap((item) => [item.explosion ?? 0, ...(item.points ?? []).slice(0, 4000).map((point) => point.explosion ?? 0)]));
 	const view = group.type === 'pie' ? group.view3d : undefined;
 	const tilt = ((view?.elevation ?? 90) * Math.PI) / 180;
 	const squash = view ? Math.max(0.1, Math.abs(Math.sin(tilt))) : 1;
-	const depth = view ? (p.chart.earlierLayout ? 0.2875 : 0.25) * Math.cos(tilt) * Math.min(3, (view.height ?? 100) / 100) : 0;
+	const depth = view ? (earlier ? 0.2875 : 0.25) * Math.cos(tilt) * Math.min(3, (view.height ?? 100) / 100) : 0;
 	const spread = 1 + furthest / 100;
-	const radius = Math.max(2, p.chart.earlierLayout ? pieSize(box, squash + depth / 2) / 2 / spread : Math.min(box.w / 2 / spread, box.h / (2 * squash * spread + depth)) * labelShare(p, first));
-	const disc: Disc = { x: box.x + box.w / 2, y: box.y + box.h / 2 - (radius * depth) / 2, outer: radius, inner: 0, squash, thick: radius * depth };
+	const radius = Math.max(2, earlier ? pieSize(box, squash + depth / 2) / 2 / spread : Math.min(box.w / 2 / spread, box.h / (2 * squash * spread + depth)) * labelShare(p, first));
+	const disc: Disc = { x: box.x + box.w / 2, y: box.y + box.h / 2 - (radius * depth) / 2, outer: radius, inner: 0, squash, thick: radius * depth, room: box.w };
 	p.plot = { x: disc.x - radius, y: disc.y - radius * squash, w: radius * 2, h: radius * (2 * squash + depth) };
-	drawBack(p);
+	// Slices that are pulled out stay inside the plot area, and a 3-D pie does not fill its own.
+	const [across, up] = view ? [box.w / 2, box.h / 2] : [radius * spread, radius * spread];
+	if (earlier) drawBack(p);
+	else p.area(p.chart.plotArea, { x: box.x + box.w / 2 - across, y: box.y + box.h / 2 - up, w: across * 2, h: up * 2 });
 	const hole = group.type === 'doughnut' ? Math.max(0.1, Math.min(0.9, (group.holeSize || 50) / 100)) : 0;
 	const start = ((group.firstSliceAngle ?? view?.rotation ?? 0) * Math.PI) / 180;
 	p.data(() => rings.forEach((item, ring) => {
@@ -83,7 +90,7 @@ function slicesOf(numbers: readonly (number | undefined)[], start: number): Slic
 /** With labels that may lie outside, Excel makes a pie so much smaller. */
 const LABELLED = 0.866;
 const labelShare = (p: ChartPainter, series: Drawn): number =>
-	p.groupOf(series).type !== 'doughnut' && series.numbers.some((_, i) => outside(p.labelsOf(series, i)?.position)) ? LABELLED : 1;
+	!p.placed && p.groupOf(series).type !== 'doughnut' && series.numbers.some((_, i) => outside(p.labelsOf(series, i)?.position)) ? LABELLED : 1;
 const outside = (position: XlsLabelPosition | undefined): boolean => position !== undefined && ['auto', 'bestFit', 'outsideEnd', 'custom'].includes(position);
 const rim = ({ squash }: Disc, x: number, y: number, r: number, angle: number): Point => [x + Math.sin(angle) * r, y - Math.cos(angle) * r * squash];
 function arc(disc: Disc, x: number, y: number, r: number, from: number, sweep: number): Point[] {
@@ -117,13 +124,14 @@ function drawSlices(p: ChartPainter, series: Drawn, group: XlsChartGroup, slices
 	for (const slice of order) {
 		const [x, y] = centres.get(slice)!;
 		if (disc.thick && apart) flank(slice);
-		const edge = arc(disc, x, y, disc.outer, slice.from, slice.sweep);
+		const effects = p.effectsOf(series, slice.point);
+		const fill = color(slice);
+		const bevel = lit && fill && !isWire(effects) ? pieEdge(disc, effects) : undefined;
+		const edge = arc(disc, x, y, disc.outer - (bevel?.inwards ?? 0), slice.from, slice.sweep);
 		const full = slice.sweep > TURN * 0.9999;
 		const points = disc.inner ? [...edge, ...arc(disc, x, y, disc.inner, slice.from, slice.sweep).reverse()] : full ? edge : [[x, y] as Point, ...edge];
-		const fill = color(slice);
-		const effects = p.effectsOf(series, slice.point);
-		canvas.polygon(points, lit && fill ? bodyFill(fill, effects, 0.92, disc.squash) : fill, lit && isWire(effects) ? { rgb: '000000', width: 0.75 } : p.edge(series, slice.point), apart ? undefined : whole);
-		if (lit && fill && effects?.bevel && !isWire(effects)) drawPieBevel(p, disc, [x, y], slice, fill, effects);
+		if (bevel) drawPieBevel(p, disc, [x, y], slice, fill!, effects!, bevel);
+		canvas.polygon(points, lit && fill ? bodyFill(fill, effects, bodySurface(effects?.material, PIE_LAMP), [0, levelOf(disc), disc.squash]) : fill, lit && isWire(effects) ? { rgb: '000000', width: 0.75 } : p.edge(series, slice.point), apart ? undefined : whole);
 		if (slice.point < 0) {
 			// The points of the second plot share one label.
 			const labels = series.labels;
@@ -191,21 +199,33 @@ function drawRim(p: ChartPainter, disc: Disc, [x, y]: Point, { from, sweep }: Sl
 	}
 	flush();
 }
+/** Share of an upright length that is seen. */
+const levelOf = ({ squash }: Disc): number => Math.sqrt(Math.max(0, 1 - squash ** 2));
+/** Edge of a bevel around a 3-D pie. A bevel as wide as the plot area would be as wide as its scene. */
+const pieEdge = (disc: Disc, effects: XlsChartEffects | undefined): Edge | undefined => edgeOf(effects?.bevel, disc.outer / 2, disc.thick / Math.max(0.05, levelOf(disc)), (disc.outer / disc.room) * 0.92);
 /** The same with Excel's light, which comes from the left and turns darker around the rim. */
 function drawLitRim(p: ChartPainter, disc: Disc, [x, y]: Point, { from, sweep }: Pick<Slice, 'from' | 'sweep'>, fill: Fill, edge: Stroke | undefined, apart: boolean, effects: XlsChartEffects | undefined): void {
 	const down = ([a, b]: Point): Point => [a, b + disc.thick];
-	const level = Math.sqrt(Math.max(0, 1 - disc.squash ** 2));
-	const tone = (angle: number): Fill | undefined => bodyFill(fill, effects, pieLight(angle), Math.max(0, -Math.cos(angle)) * level);
+	const surface = bodySurface(effects?.material, PIE_LAMP);
+	const tone = (angle: number): Fill | undefined => bodyFill(fill, effects, surface, rimWay(disc, angle));
+	const bevel = isWire(effects) ? undefined : pieEdge(disc, effects);
+	const under = (bevel?.down ?? 0) * levelOf(disc);
 	if (apart)
 		for (const [angle, normal] of [[from, from - Math.PI / 2], [from + sweep, from + sweep + Math.PI / 2]] as const) {
 			// Faces that look away are hidden by the slice itself.
 			if (Math.cos(normal) > 0) continue;
 			const at = rim(disc, x, y, disc.outer, angle);
-			p.canvas.polygon([[x, y], at, down(at), down([x, y])], tone(normal), edge);
+			// Excel lights the cut faces as if they looked the other way.
+			const [right, up, towards] = rimWay(disc, normal);
+			const lit: Direction = [-right, -up, -towards];
+			const upper = bevel ? pieProfile(disc, bevel).map(({ r, drop }): Point => rim(disc, x, y + drop, r, angle)) : [at];
+			p.canvas.polygon([[x, y], ...upper, down(at), down([x, y])], bodyFill(fill, effects, surface, lit), edge);
 		}
 	const steps = Math.max(2, Math.ceil(sweep / 0.06));
 	let front: Point[] = [];
+	const sides: Parameters<typeof p.canvas.faces>[0][number][] = [];
 	const flush = (): void => {
+		p.canvas.faces(sides.splice(0));
 		if (edge && front.length > 1) p.canvas.polygon([...front, ...front.map(down).reverse()], undefined, edge);
 		front = [];
 	};
@@ -217,32 +237,45 @@ function drawLitRim(p: ChartPainter, disc: Disc, [x, y]: Point, { from, sweep }:
 		}
 		const at = rim(disc, x, y, disc.outer, angle);
 		const last = front.at(-1);
-		if (last) p.canvas.polygon([last, at, down(at), down(last)], tone(angle - sweep / steps / 2), undefined);
+		const lower = ([a, b]: Point): Point => [a, b + under];
+		if (last) sides.push({ points: [lower(last), lower(at), down(at), down(last)], fill: tone(angle - sweep / steps / 2) });
 		front.push(at);
 	}
 	flush();
 }
+/** Direction of the rim at an angle, bent up by the bevel. */
+function rimWay(disc: Disc, angle: number, flat = 1, up = 0): Direction {
+	const [level, forth] = [levelOf(disc), -Math.cos(angle) * flat];
+	return [Math.sin(angle) * flat, up * level - forth * disc.squash, forth * level + up * disc.squash];
+}
+/** The bevel from the top to the rim: distance from the middle, how far below the top, and its direction. */
+function pieProfile(disc: Disc, { inwards, down }: Edge): { r: number; drop: number; flat: number; up: number }[] {
+	const steps = Math.max(3, Math.min(8, Math.round(Math.sqrt(Math.max(inwards, down)) * 1.5)));
+	return Array.from({ length: steps + 1 }, (_, i) => {
+		const angle = (1 - i / steps) * (Math.PI / 2);
+		const [flat, up] = [Math.cos(angle) / inwards, Math.sin(angle) / down];
+		const length = Math.hypot(flat, up);
+		return { r: disc.outer - inwards * (1 - Math.cos(angle)), drop: down * (1 - Math.sin(angle)) * levelOf(disc), flat: flat / length, up: up / length };
+	});
+}
 /** The rounded edge between the top and the rim of a slice. */
-function drawPieBevel(p: ChartPainter, disc: Disc, [x, y]: Point, { from, sweep }: Slice, fill: Fill, effects: XlsChartEffects): void {
-	const width = Math.min(effects.bevel!.width, disc.outer / 2);
-	const height = Math.min(effects.bevel!.height, disc.thick / 2) * Math.sqrt(Math.max(0, 1 - disc.squash ** 2));
-	const relief = reliefOf(effects.bevel!);
-	const [rings, steps] = [5, Math.max(2, Math.ceil(sweep / 0.1))];
-	// Seen from above, the edge turns down towards the rim.
-	const at = (ring: number, angle: number): Point => {
-		const share = 1 - ring / rings;
-		const [px, py] = rim(disc, x, y, disc.outer - (ring / rings) * width, angle);
-		return [px, py + (1 - Math.sqrt(1 - share ** 2)) * height * Math.max(0, -Math.cos(angle))];
-	};
-	for (let ring = 0; ring < rings; ring++) {
-		const slope = relief(((ring + 0.5) / rings) * width);
-		const up = 1 / Math.hypot(1, slope);
+function drawPieBevel(p: ChartPainter, disc: Disc, [x, y]: Point, { from, sweep }: Slice, fill: Fill, effects: XlsChartEffects, bevel: Edge): void {
+	const surface = bodySurface(effects.material, PIE_LAMP);
+	const profile = pieProfile(disc, bevel);
+	const steps = Math.max(2, Math.ceil(sweep / 0.1));
+	const parts: Parameters<typeof p.canvas.faces>[0][number][] = [];
+	for (let ring = 0; ring + 1 < profile.length; ring++) {
+		const [inner, outer] = [profile[ring]!, profile[ring + 1]!];
 		for (let i = 0; i < steps; i++) {
 			const [a, b] = [from + (sweep * i) / steps, from + (sweep * (i + 1)) / steps];
-			const middle = (a + b) / 2 + (slope < 0 ? Math.PI : 0);
-			p.canvas.polygon([at(ring, a), at(ring, b), at(ring + 1, b), at(ring + 1, a)], bodyFill(fill, effects, pieLight(middle, up), disc.squash));
+			const way = rimWay(disc, (a + b) / 2, (inner.flat + outer.flat) / 2, (inner.up + outer.up) / 2);
+			if (way[2] <= 0) continue;
+			const own = bodyFill(fill, effects, surface, way);
+			const at = ({ r, drop }: typeof inner, angle: number): Point => rim(disc, x, y + drop, r, angle);
+			parts.push({ points: [at(inner, a), at(inner, b), at(outer, b), at(outer, a)], fill: own });
 		}
 	}
+	p.canvas.faces(parts);
 }
 function labelPlace(disc: Disc, { from, sweep }: Slice, [x, y]: Point, position: XlsLabelPosition): [Point, Side] {
 	const middle = from + sweep / 2;
@@ -280,7 +313,7 @@ function drawSplitPie(p: ChartPainter, box: Box, group: XlsChartGroup, series: D
 	const x = box.x + (box.w - radius * (2 + gap + wide)) / 2 + radius;
 	const y = box.y + box.h / 2;
 	p.plot = { x: x - radius, y: y - radius, w: radius * (2 + gap + wide), h: radius * 2 };
-	drawBack(p);
+	p.area(p.chart.plotArea, p.chart.earlierLayout && !p.placed ? p.plot : box);
 	const total = series.numbers.reduce<number>((sum, value) => sum + Math.abs(value ?? 0), 0);
 	if (!total) return;
 	const own = (i: number): number => Math.abs(series.numbers[i] ?? 0);
@@ -296,7 +329,7 @@ function drawSplitPie(p: ChartPainter, box: Box, group: XlsChartGroup, series: D
 		from += share * TURN;
 	});
 	if (other) slices.push({ point: -1, from: Math.PI / 2 - half, sweep: half * 2, share: other / total });
-	const main: Disc = { x, y, outer: radius, inner: 0, squash: 1, thick: 0 };
+	const main: Disc = { x, y, outer: radius, inner: 0, squash: 1, thick: 0, room: box.w };
 	const small = radius * size;
 	const left = x + radius * (1 + gap);
 	const line = other ? group.seriesLines && p.stroke(group.seriesLines.line, THIN) : undefined;
@@ -329,7 +362,9 @@ function drawSplitPie(p: ChartPainter, box: Box, group: XlsChartGroup, series: D
 }
 
 /** Draw all radar groups on one web. */
-export function drawRadar(p: ChartPainter, box: Box, series: readonly Drawn[]): void {
+export function drawRadar(p: ChartPainter, room: Box, series: readonly Drawn[]): void {
+	const inner = p.chart.plotArea.place?.inner ? p.placed : undefined;
+	const box = inner ?? p.placed ?? room;
 	const { canvas } = p;
 	const { axes, groups } = p.chart;
 	const look = p.look(axes.category?.labelFont);
@@ -337,19 +372,19 @@ export function drawRadar(p: ChartPainter, box: Box, series: readonly Drawn[]): 
 	const count = Math.max(3, series.reduce((most, item) => Math.max(most, item.numbers.length), 0));
 	const named = groups.some((group) => (group.type === 'radar' || group.type === 'filledRadar') && group.categoryLabels !== false);
 	const names = named && series[0] ? Array.from({ length: Math.min(count, 360) }, (_, i) => p.category(series[0]!, i)) : [];
-	const earlier = p.chart.earlierLayout ? radarSize(box, look, names) : undefined;
-	const radius = Math.max(5, earlier ? earlier.size / 2 : Math.min(box.w, box.h) / 2 - (named ? size * 0.75 : 0));
+	const earlier = p.chart.earlierLayout && !inner ? radarSize(box, look, names) : undefined;
+	const radius = Math.max(5, earlier ? earlier.size / 2 : Math.min(box.w, box.h) / 2 - (named && !inner ? size * 0.75 + (p.placed ? PLACED_GAP : 0) : 0));
 	const middle = p.frame.x + p.frame.w / 2;
 	// Beside a legend on the left Excel moves the web of the earlier layout until its names would fit on the right in one line, but not past the middle. Microsoft Graph does not.
 	const right = look.counted ? names : names.filter((_, i) => Math.sin((i / count) * TURN) > 0.2);
 	const beside = right.map((text) => (look.counted ? pixelWidth(text, look) / PIXELS : p.textWidth(text, look)));
-	const pushed = p.chart.earlierLayout && !look.graph && box.x + box.w / 2 > middle + 1 ? Math.max(middle, p.frame.x + p.frame.w - Math.max(0, ...beside) - (look.counted ? 9.5 : 7) - radius) : Infinity;
+	const pushed = p.chart.earlierLayout && !look.graph && !p.placed && box.x + box.w / 2 > middle + 1 ? Math.max(middle, p.frame.x + p.frame.w - Math.max(0, ...beside) - (look.counted ? 9.5 : 7) - radius) : Infinity;
 	const [cx, cy] = [Math.min(box.x + box.w / 2, pushed), box.y + box.h / 2 + (earlier?.low ?? 0)];
 	p.plot = { x: cx - radius, y: cy - radius, w: radius * 2, h: radius * 2 };
 	drawBack(p);
 	const axis = axes.value;
 	const [low, high] = reachOf(series.flatMap((item) => item.numbers));
-	const scale = new Scale(niceScale(Math.min(low, 0), Math.max(high, 0), axis, { room: radius, spacing: heightOf(p.look(axis?.labelFont)) * 1.1, ...(p.chart.earlierLayout ? { exact: true } : {}) }), axis);
+	const scale = new Scale(niceScale(...(p.chart.earlierLayout ? [Math.min(low, 0), Math.max(high, 0)] as const : [low, high] as const), axis, { room: radius, spacing: heightOf(p.look(axis?.labelFont)) * (p.chart.earlierLayout ? 1.1 : 0.9), exact: true }), axis);
 	const at = (index: number, share: number): Point => {
 		const angle = (index / count) * TURN;
 		return [cx + Math.sin(angle) * share * radius, cy - Math.cos(angle) * share * radius];
@@ -362,10 +397,10 @@ export function drawRadar(p: ChartPainter, box: Box, series: readonly Drawn[]): 
 		if (spokes && axis?.line !== false) canvas.polyline([[cx, cy], at(i, 1)], spokes);
 		if (!named || !series[0] || i >= 360) continue;
 		const side = Math.sin((i / count) * TURN);
-		const [ownX, ownY] = at(i, 1 + (size * 0.6) / radius);
-		// The earlier layout puts the names next to the web, above and below it by their height.
-		const [rimX, rimY] = at(i, 1 + 2 / radius);
-		const [x, y] = p.chart.earlierLayout ? [rimX, rimY - (Math.abs(side) < 0.2 ? Math.sign(Math.cos((i / count) * TURN)) * size * 0.61 : 0)] : [ownX, ownY];
+		// The names stand next to the web, above and below it by their height.
+		const [away, lift] = p.chart.earlierLayout ? [2, 0.61] : [4, 0.5];
+		const [rimX, rimY] = at(i, 1 + away / radius);
+		const [x, y] = [rimX, rimY - (Math.abs(side) < 0.2 ? Math.sign(Math.cos((i / count) * TURN)) * size * lift : 0)];
 		const align = side > 0.2 ? 'left' : side < -0.2 ? 'right' : 'center';
 		if (!p.chart.earlierLayout) {
 			canvas.text(p.clip(p.category(series[0], i), box.w / 3, look), x, y + look.size * 0.35, { ...look, align });
@@ -404,6 +439,6 @@ export function drawRadar(p: ChartPainter, box: Box, series: readonly Drawn[]): 
 
 	if (axis && axis.labels !== 'none') {
 		const own = p.look(axis.labelFont);
-		for (const tick of scale.ticks()) canvas.text(p.number(tick, axis, false, series[0]), cx - (p.chart.earlierLayout ? 11 : 3), cy - scale.at(tick) * radius + own.size * 0.35, { ...own, align: 'right' });
+		for (const tick of scale.ticks()) canvas.text(p.number(tick, axis, false, series[0]), cx - (p.chart.earlierLayout ? 11 : 8.8), cy - scale.at(tick) * radius + own.size * 0.35, { ...own, align: 'right' });
 	}
 }

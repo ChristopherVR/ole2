@@ -137,8 +137,15 @@ function lightsOf([around, ...rays]: Rig, turn: number): { around: number; light
 }
 type Look = Pick<XlsChartEffects, 'material' | 'light' | 'lightTurn'>;
 /** Look of a surface under the lights and with the material of an element, those of a new bevel when left out. */
-export function surfaceOf({ material, light, lightTurn = 0 }: Look): Surface {
-	const { around, lights } = lightsOf(rigOf(light), lightTurn);
+export const surfaceOf = ({ material, light, lightTurn = 0 }: Look): Surface => surfaceUnder(lightsOf(rigOf(light), lightTurn), material);
+/** Light from all sides and the one lamp that Excel puts over every 3-D chart, whatever lights the file names. */
+const LAMP = { around: 0.39, color: 0.75 };
+/** Look of the surfaces of a 3-D chart whose lamp shines from a direction: to the right, up and towards the viewer. */
+export function bodySurface(material: string | undefined, lamp: Rgb): Surface {
+	const from = unit(lamp);
+	return surfaceUnder({ around: LAMP.around, lights: [{ from, half: unit([from[0], from[1], from[2] + 1]), color: [LAMP.color, LAMP.color, LAMP.color], angled: true, shine: true, wraps: false }] }, material);
+}
+function surfaceUnder({ around, lights }: ReturnType<typeof lightsOf>, material: string | undefined): Surface {
 	const { shine = 0, base = (part: number) => part, glows, power = 0, halfway, edge = 0, veil = 0, opacity: through = (fill: number) => fill } = own(MATERIALS, material, 'warmMatte');
 	return (color, x, y, z, opacity = 1) => {
 		const angled: [number, number, number] = [around, around, around];

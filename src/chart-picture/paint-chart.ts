@@ -42,7 +42,7 @@ export function paintChart(target: EmfCanvas, source: ChartSource, width: number
 	canvas.rect(frame.x, frame.y, frame.w, frame.h, back, p.border({ ...chartArea, effects: undefined }));
 	const old = canvas.ground;
 	if (back !== undefined) canvas.ground = plain(back);
-	const heading = chart.title?.text ?? (chart.automaticTitle && chart.series[0]?.name ? p.series[0]?.title : undefined);
+	const heading = chart.title?.text ?? (chart.automaticTitle && chart.series[0]?.name ? p.series[0]?.title : chart.placeholderTitle ? 'Chart Title' : undefined);
 	const look = p.look(chart.titleFont, true);
 	if (!chart.titleFont) look.size *= 1.2;
 	const lines = !heading ? [] : chart.earlierLayout ? heading.split(/\r\n|[\r\n]/).slice(0, 5).flatMap((line) => fold(line, frame.w * 0.8, look, 8)).slice(0, 8) : heading.split(/\r\n|[\r\n]/).slice(0, 5).flatMap((line) => wrap(line, frame.w * 0.8, look) ?? [p.clip(line, frame.w * 0.8, look)]).slice(0, 8);
@@ -51,13 +51,14 @@ export function paintChart(target: EmfCanvas, source: ChartSource, width: number
 	const side = legend && (legend.position === 'manual' ? legend.side : legend.position);
 	const legendLook = p.look(legend?.font);
 	if (reversesLegend(p) && side !== 'top' && side !== 'bottom') entries.reverse();
-	const heads = lines.length ? { width: wide + 6, height: titleHeight(look, lines.length), place: chart.titlePlace } : undefined;
-	const sample = legend && { entries, look: legendLook, side, place: legend.place };
+	const heads = lines.length ? { width: wide + 6, height: titleHeight(look, lines.length), place: chart.titlePlace, overlay: chart.titleOverlay } : undefined;
+	const sample = legend && { entries, look: legendLook, side, place: legend.place, overlay: legend.overlay };
 	const layout = chart.earlierLayout ? layOutEarlier(frame, look, look.counted ? titleLines(heading ?? '', look, frame.w) : lines.length, heads, sample, groups.length > 0 && groups.every(isPie)) : layOut(frame, heads, sample);
 	const { title } = layout;
 	if (title && chart.titleFormat) p.area(chart.titleFormat, { x: title.x, y: title.y, w: heads!.width, h: heads!.height });
 	if (title) lines.forEach((line, i) => canvas.text(line, title.x + 3 + wide / 2, title.y + 1.5 + ascent(look) + i * heightOf(look), { ...look, align: 'center' }));
-	const box = layout.plot;
+	// A plot area placed with its labels gets that room instead of what the title and the legend leave.
+	const box = p.placed && !chart.plotArea.place?.inner ? p.placed : layout.plot;
 	// Graph draws the smallest plot areas too.
 	const least = look.graph ? 2 : 10;
 	if (box.w > least && box.h > least) {
@@ -81,7 +82,7 @@ export function paintChart(target: EmfCanvas, source: ChartSource, width: number
 	if (legend && layout.legend) drawLegend(p, layout.legend, entries, legendLook);
 	p.finish();
 	canvas.ground = old;
-	return { inner: p.plot, outer: layout.plot };
+	return { inner: p.plot, outer: box };
 }
 
 /** The same for a chart that Excel lays out with its earlier rules. */

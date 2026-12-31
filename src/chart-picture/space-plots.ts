@@ -12,9 +12,10 @@ import type { Fill, Point, Stroke } from './emf-canvas.js';
 import { spaceNames } from './bar-names.js';
 import { axisTitleRoom, lastRoom, fitLines, levelNames, levelRoom as rowRoom, plainRoom, sideNames, shareWidth, sideRoom as besideRoom, valueSpacing, without, type EarlierNames, type Room, type SideNames } from './earlier-layout.js';
 import { heightOf, labelBase, labelGap, labelRoom, titleHeight, type TextLook } from './layout.js';
-import { bodyFill, drawBlock, drawFloorShadow, isWire, roundLight, type BlockFace, type Direction } from './bodies.js';
+import { bodyFill, bodyMesh, direction, drawFloorShadow, edgeOf, isWire, type Direction } from './bodies.js';
+import { bodySurface } from './lighting.js';
 import { frontNames } from './point-names.js';
-import { darker, isStyled, plain, shaded } from './paint.js';
+import { boundsOf, colorsOf, darker, hexOf, isStyled, plain, shaded } from './paint.js';
 import { HAIRLINE, MAX_POINTS, THIN, type Box, type ChartPainter, type Side } from './painter.js';
 import { reachOf, stackSeries } from './plot-area.js';
 
@@ -34,6 +35,10 @@ class View {
 	readonly #turn: (place: Place) => [number, number, number];
 	readonly #project: (place: Place) => Point;
 	readonly #size: readonly [number, number, number];
+	/** Sines and cosines of rotation and elevation. */
+	readonly #angles: readonly [sin: number, cos: number, up: number, flat: number];
+	/** Where the viewer is in the scene, or the direction to a viewer who is far away. */
+	readonly #eye: { at: readonly number[]; far: boolean };
 
 	/** `size` is the width, height and depth of the scene in any unit. */
 	constructor(view: XlsChartView3d, size: readonly [number, number, number], box: Box) {
@@ -42,6 +47,7 @@ class View {
 		const [rotation, elevation] = [(view.rotation * Math.PI) / 180, (view.elevation * Math.PI) / 180];
 		const [sin, cos] = [Math.sin(rotation), Math.cos(rotation)];
 		const [up, flat] = [Math.sin(elevation), Math.cos(elevation)];
+		this.#angles = [sin, cos, up, flat];
 		// Right-angled axes show the front undistorted and shift what lies behind it.
 		const oblique = view.perspective === undefined && cos > 0;
 		this.#turn = ([sx, sy, sz]) => {
@@ -55,6 +61,7 @@ class View {
 		if (view.perspective === undefined) {
 			const [left, right] = reachOf(corners.map(([x]) => x));
 			const [bottom, top] = reachOf(corners.map(([, y]) => y));
+			this.#eye = { at: oblique ? [sin, up, -1] : [sin * flat, up, -cos * flat], far: true };
 			const k = FILLED.oblique * Math.min(box.w / Math.max(1e-9, right - left), box.h / Math.max(1e-9, top - bottom));
 			this.#project = (place) => {
 				const [x, y] = this.#turn(place);
@@ -72,6 +79,9 @@ class View {
 		const [ex, across] = touch(0, (box.w * FILLED.across) / 2 / focus);
 		const [ey, upwards] = touch(1, (box.h * FILLED.up) / 2 / focus);
 		const far = Math.max(across, upwards);
+		// The way of `#turn` back from the place of the eye.
+		const back = ey * up - far * flat;
+		this.#eye = { at: [ex * cos - back * sin, ey * flat + far * up, ex * sin + back * cos], far: false };
 		this.#project = (place) => {
 			const [x, y, z] = this.#turn(place);
 			const k = focus / (z + far);
@@ -110,28 +120,43 @@ class View {
 		const k = (area > 0 ? 1 : -1) / (Math.hypot(...n) || 1);
 		return n[1]! * k < 0 ? DARKEST : DARKEST + Math.max(0, dot(n, LIGHT) * k);
 	}
-	/** Shade of a face of a convex body around `centre`, or undefined when it faces away. */
-	shade(face: readonly Place[], centre: Place): number | undefined {
-		const normal = [0, 0, 0];
-		let area = 0;
-		const flat = face.map((place) => this.at(place));
-		face.forEach((a, i) => {
-			const j = (i + 1) % face.length;
-			const b = face[j]!;
-			normal[0]! += (a[1] - b[1]) * (a[2] + b[2]);
-			normal[1]! += (a[2] - b[2]) * (a[0] + b[0]);
-			normal[2]! += (a[0] - b[0]) * (a[1] + b[1]);
-			area += flat[i]![0] * flat[j]![1] - flat[j]![0] * flat[i]![1];
+	/** Direction of a face of a convex body away from its `centre`, in the scene. */
+	outwards(face: readonly Place[], centre: Place): Direction {
+		const [w, h, d] = this.#size;
+		const sum = [0, 0, 0];
+		const own = face.map(([x, y, z]) => [x * w, y * h, z * d] as const);
+		own.forEach((a, i) => {
+			const b = own[(i + 1) % own.length]!;
+			sum[0]! += (a[1] - b[1]) * (a[2] + b[2]);
+			sum[1]! += (a[2] - b[2]) * (a[0] + b[0]);
+			sum[2]! += (a[0] - b[0]) * (a[1] + b[1]);
 		});
-		const middle = [0, 1, 2].map((axis) => face.reduce((sum, place) => sum + place[axis]!, 0) / face.length - centre[axis]!);
-		// Depth grows away from the viewer, and heights grow downwards in the picture.
-		if (Math.sign(dot(normal, middle)) * area <= 0) return undefined;
-		const length = dot(normal, normal) || 1;
-		return (SHADE.side * normal[0]! ** 2 + SHADE.top * normal[1]! ** 2 + SHADE.front * normal[2]! ** 2) / length;
+		const middle = [0, 1, 2].map((axis) => (face.reduce((all, place) => all + place[axis]!, 0) / face.length - centre[axis]!) * this.#size[axis]!);
+		return direction(dot(sum, middle) < 0 ? sum.map((part) => -part) : sum);
+	}
+	/** Whether a face that looks into a direction of the scene is seen. */
+	sees(place: Place, normal: Direction): boolean {
+		const { at, far } = this.#eye;
+		return dot(normal, far ? at : at.map((part, axis) => part - (place[axis]! - 0.5) * this.#size[axis]!)) > 1e-9;
+	}
+	/** A direction of the scene in the picture: to the right, up and towards the viewer. */
+	facing([x, y, z]: Direction): Direction {
+		const [sin, cos, up, flat] = this.#angles;
+		const back = z * cos - x * sin;
+		return [x * cos + z * sin, y * flat + back * up, y * up - back * flat];
+	}
+	/** The direction to the lamp in the picture. It stands before the front or the back, whichever is seen, on the side that is seen. */
+	get lamp(): Direction {
+		const [sin, cos] = this.#angles;
+		const front = cos < 0 ? -1 : 1;
+		return this.facing([(Math.abs(sin) < 1e-9 ? front : Math.sign(sin)) * LAMP.side, LAMP.top, -front * LAMP.front]);
+	}
+	/** Size of the scene along its axes. */
+	get size(): readonly [number, number, number] {
+		return this.#size;
 	}
 }
-/** Brightness of the faces of a body. */
-const SHADE = { side: 0.65, top: 0.76, front: 1 };
+const LAMP = { side: 0.325, top: 0.5, front: 0.8 };
 /** Edges of the material that shows nothing else. */
 const WIRE: Stroke = { rgb: '000000', width: 0.75 };
 /** What Excel's surfaces look like, measured on faces of 15 directions: right to about a tenth. */
@@ -298,8 +323,7 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 		}
 		Object.assign(box, without(outer, room));
 	}
-	const manual = chart.plotArea.place;
-	if (manual?.width && manual.height) Object.assign(box, { x: p.frame.x + manual.x * p.frame.w, y: p.frame.y + manual.y * p.frame.h, w: manual.width * p.frame.w, h: manual.height * p.frame.h });
+	if (chart.plotArea.place?.inner && p.placed) Object.assign(box, p.placed);
 	if (box.w < 5 || box.h < 5) return;
 	p.plot = { ...box };
 	// Height and depth of the scene in relation to its width; one that is not set follows the plot area.
@@ -329,6 +353,8 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 	const backZ = further([0.5, 0.5, 1], [0.5, 0.5, 0]);
 	const near = 1 - backZ;
 
+	const around = chart.plotArea.place?.inner ? p.placed : undefined;
+	if (!chart.earlierLayout) p.area(chart.plotArea, around ?? { x: outer.x + sideRoom, y: outer.y, w: outer.w - sideRoom, h: outer.h - (baseTitle ? titleHeight(baseTitle.look) : 0) });
 	// --- walls, floor and grid lines ---
 	const wall = p.fill(chart.walls?.fill, undefined);
 	const border = p.stroke(chart.walls?.line, HAIRLINE);
@@ -486,7 +512,7 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 				const tip = shape.endsWith('ToMax') ? (end < 0 ? under : top) : shape === 'cone' || shape === 'pyramid' ? (pile ? (end < 0 ? least : most) : end) : undefined;
 				const radius = (value: number): number => (tip ? Math.max(0, 1 - value / tip) : 1);
 				const corners = round
-					? Array.from({ length: 32 }, (_, k): [number, number] => [Math.cos((k * Math.PI) / 16), Math.sin((k * Math.PI) / 16)])
+					? Array.from({ length: 64 }, (_, k): [number, number] => [Math.cos((k * Math.PI) / 32), Math.sin((k * Math.PI) / 32)])
 					: ([[-1, -1], [1, -1], [1, 1], [-1, 1]] as [number, number][]);
 				const [v0, v1] = [scale.at(start), scale.at(end)];
 				const ring = (up: number, r: number): Place[] => corners.map(([a, b]) => place(cx + a * half * r, up, cz + b * halfZ * r));
@@ -497,18 +523,24 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 				const edge = isWire(effects) ? WIRE : p.edge(item, i);
 				const draw = (): void => {
 					const faces = [lower, upper, ...corners.map((_, k) => [lower[k]!, lower[(k + 1) % corners.length]!, upper[(k + 1) % corners.length]!, upper[k]!])];
-					if (fill && effects?.bevel && !round && !tip && v0 !== v1 && block(faces, centre, fill, effects)) return;
+					if (fill && (effects?.bevel ?? effects?.bottomBevel) && !isWire(effects) && !tip && v0 !== v1) {
+						rounded([cx, cz], [half, halfZ], [v0, v1], round, end === (end < 0 ? least : most), fill, effects!);
+						return;
+					}
+					const surface = bodySurface(effects?.material, scene.lamp);
+					const sides: Parameters<typeof canvas.faces>[0][number][] = [];
 					faces.forEach((face, k) => {
-						const shade = v0 === v1 ? (k === 1 ? 1 : undefined) : scene.shade(face, centre);
-						if (shade === undefined) {
+						// The sides of a round body have no edges between them.
+						const normal = scene.outwards(face, v0 === v1 ? [centre[0], centre[1], centre[2] + 1] : centre);
+						if (v0 === v1 ? k !== 1 : !scene.sees(face[0]!, normal)) {
 							if (isWire(effects)) canvas.polygon(face.map((place) => scene.at(place)), undefined, WIRE);
 							return;
 						}
-						// The sides of a round body have no edges between them.
-						const normal = scene.normal(face);
-						const own = fill && bodyFill(fill, effects, round && k > 1 ? roundLight(normal) : shade, normal[2]);
-						canvas.polygon(face.map((item) => scene.at(item)), own, round && k > 1 ? (own && !isStyled(own) ? { rgb: plain(own), width: 0.25 } : undefined) : edge);
+						const own = fill && bodyFill(fill, effects, surface, scene.facing(normal));
+						if (round && (k > 1 || !edge)) sides.push({ points: face.map((item) => scene.at(item)), fill: own });
+						else canvas.polygon(face.map((item) => scene.at(item)), own, edge);
 					});
+					canvas.faces(sides);
 				};
 				if (effects?.shadow && start === 0) {
 					const [, up] = scene.normal([[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]]);
@@ -524,15 +556,39 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 		for (const draw of shadows) draw();
 		for (const { draw } of solids) draw();
 	}
-	/** A box with bevelled edges; its faces are the lower and the upper one and then the sides. */
-	function block(faces: readonly (readonly Place[])[], centre: Place, fill: Fill, effects: XlsChartEffects): boolean {
-		const away = faces.map((face): Direction => {
-			const normal = scene.normal(face);
-			return scene.shade(face, centre) === undefined ? [-normal[0], -normal[1], -normal[2]] : normal;
+	/** A column or bar with bevelled edges around the middle of its slot. Inside a stack both ends have the lower bevel. */
+	function rounded([cx, cz]: readonly [number, number], half: readonly [number, number], [v0, v1]: readonly [number, number], round: boolean, outermost: boolean, fill: Fill, effects: XlsChartEffects): void {
+		const origin = place(0, 0, 0);
+		const axes = [place(1, 0, 0), place(0, 1, 0), place(0, 0, 1)].map((other) => {
+			const way = scene.size.map((size, i) => (other[i]! - origin[i]!) * size);
+			return { length: Math.hypot(...way) || 1, to: direction(way) };
 		});
-		const beyond = (k: number): number[] => (k < 2 ? [2, 3, 4, 5] : [0, 2 + ((k - 1) % 4), 1, 2 + ((k + 1) % 4)]);
-		const seen = faces.flatMap((face, k): BlockFace[] => (scene.shade(face, centre) === undefined ? [] : [{ points: face.map((place) => scene.at(place)), normal: away[k]!, beyond: beyond(k).map((other) => away[other]!) }]));
-		return drawBlock(canvas, seen, fill, effects);
+		const [across, along, behind] = axes as [(typeof axes)[0], (typeof axes)[0], (typeof axes)[0]];
+		const own: [number, number] = [half[0] * across.length, half[1] * behind.length];
+		const [most, long] = [Math.min(...own), Math.abs(v1 - v0) * along.length];
+		// Bevels count on a scene that is as wide as the plot area.
+		const scale = scene.size[0] / box.w;
+		const [top, foot] = [edgeOf(effects.bevel, most, long, scale), edgeOf(effects.bottomBevel, most, long, scale)];
+		const last = outermost ? top : foot;
+		// Excel puts the upper bevel of a cylinder on its top, or on its left end, also where the values are negative.
+		const swapped = round && (flat ? v1 > v0 : v1 < v0);
+		const radius = round ? 0 : (top?.down ?? 0);
+		const size = Math.max(radius, top?.inwards ?? 0, foot?.inwards ?? 0, foot?.down ?? 0) / scale;
+		const mesh = bodyMesh({ half: own, start: v0 * along.length, end: v1 * along.length, round, radius, top: swapped ? foot : last, foot: swapped ? last : foot, steps: Math.max(2, Math.min(8, Math.round(Math.sqrt(size) * 1.3))) });
+		const surface = bodySurface(effects.material, scene.lamp);
+		const seen = mesh.flatMap(({ points, normal, small }) => {
+			const places = points.map(([a, v, b]) => place(cx + a / across.length, v / along.length, cz + b / behind.length));
+			const way = direction([0, 1, 2].map((i) => normal[0] * across.to[i]! + normal[1] * along.to[i]! + normal[2] * behind.to[i]!));
+			return scene.sees(places[0]!, way) ? [{ points: places.map((item) => scene.at(item)), way: scene.facing(way), small }] : [];
+		});
+		const whole = boundsOf(seen.flatMap(({ points }) => points));
+		const middle = colorsOf(isStyled(fill) ? fill.base : fill, whole);
+		const parts = seen.map(({ points, way, small }) => {
+			const [x, y] = [0, 1].map((axis) => points.reduce((sum, point) => sum + point[axis]!, 0) / points.length) as [number, number];
+			const flat = small ? hexOf(middle([x, y])) : isStyled(fill) ? fill.base : fill;
+			return { points, fill: bodyFill(isStyled(fill) ? { base: flat, opacity: fill.opacity } : flat, effects, surface, way) };
+		});
+		canvas.faces(parts);
 	}
 	/** Ribbons and areas: one series behind the other, or stacked areas of the full depth. */
 	function drawRows(): void {
@@ -547,7 +603,11 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 			const fill = p.pointFill(item, -1, false);
 			const effects = p.effectsOf(item, -1);
 			const edge = isWire(effects) ? WIRE : p.edge(item);
-			const tinted = (places: readonly Place[], by: number): Fill | undefined => fill && bodyFill(fill, effects, by, scene.normal(places)[2]);
+			const surface = bodySurface(effects?.material, scene.lamp);
+			/** A face that looks away from a place inside. */
+			const tinted = (places: readonly Place[], inside: Place): Fill | undefined => fill && bodyFill(fill, effects, surface, scene.facing(scene.outwards(places, inside)));
+			const below = (places: readonly Place[]): Place => [places[0]![0], places[0]![1] - 1, places[0]![2]];
+			const ribbon = (own: Fill, places: readonly Place[]): Fill | undefined => (isWire(effects) ? undefined : darker(own, scene.light(places)));
 			const at = (i: number, value: number, depth: number): Place => place(share(i), scale.at(value), depth);
 			const area = type === 'area';
 			const start = (i: number): number => (grouping === 'standard' ? scale.crossing : from[i]!);
@@ -558,18 +618,18 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 				for (const i of [0, last]) {
 					const end = to[i] ?? start(i);
 					const cut = [at(i, start(i), front), at(i, end, front), at(i, end, back), at(i, start(i), back)];
-					face(cut, tinted(cut, SHADE.side));
+					face(cut, tinted(cut, at(i ? 0 : last, start(i), front)));
 				}
 			const steps = Array.from({ length: Math.max(0, last) }, (_, i) => (forward ? i : last - 1 - i));
 			for (const i of steps) {
 				const [a, b] = [to[i] ?? (area ? start(i) : undefined), to[i + 1] ?? (area ? start(i + 1) : undefined)];
 				if (a === undefined || b === undefined) continue;
 				const strip = [at(i, a, front), at(i + 1, b, front), at(i + 1, b, back), at(i, a, back)];
-				face(strip, tinted(strip, area ? SHADE.top : scene.light(strip)));
+				face(strip, area ? tinted(strip, below(strip)) : fill && ribbon(fill, strip));
 			}
 			if (area) {
 				const sheet = [...to.map((end, i) => at(i, end ?? start(i), front)), ...to.map((_, i) => at(i, start(i), front)).reverse()];
-				face(sheet, tinted(sheet, SHADE.front));
+				face(sheet, tinted(sheet, at(0, start(0), back)));
 			}
 			const drop = group.dropLines && p.stroke(group.dropLines.line, THIN);
 			to.forEach((end, i) => {

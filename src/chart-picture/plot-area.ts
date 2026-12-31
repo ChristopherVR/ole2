@@ -287,6 +287,7 @@ class PlotArea {
 			else if (edge) box.h -= room;
 		};
 		const titled = new Set<Edge>();
+		const around = p.placed !== undefined && !chart.plotArea.place?.inner;
 		const titles: { edge: Edge; axis: XlsChartAxis }[] = [];
 		for (const { flat, secondary, category, values } of this.#frames) {
 			const upright: Edge = secondary ? 'right' : 'left';
@@ -297,10 +298,12 @@ class PlotArea {
 		const drawTitles = titles.map(({ edge, axis }) => {
 			const look = p.look(axis.titleFont, true);
 			const text = axis.title!.text.replace(/\s+/g, ' ');
-			const [x, y, w, h] = [box.x, box.y, box.w, box.h];
 			const turned = (edge === 'left' || edge === 'right') && axis.titleRotation !== 0;
 			const wide = p.textWidth(text, look);
 			const thick = (edge === 'left' || edge === 'right') && !turned ? Math.min(outer.w * 0.3, wide) + 3 : chart.earlierLayout ? axisTitleRoom(look) : titleHeight(look);
+			// A plot area placed with its labels has the titles outside.
+			if (around) take(edge, -thick);
+			const [x, y, w, h] = [box.x, box.y, box.w, box.h];
 			take(edge, thick);
 			titled.add(edge);
 			return (): void => {
@@ -335,8 +338,8 @@ class PlotArea {
 			if (box.x - outer.x < wide) take('left', wide - (box.x - outer.x));
 		}
 		if (!chart.earlierLayout) this.#overhangs(main, take);
-		const place = chart.plotArea.place;
-		if (place?.inner && place.width && place.height) Object.assign(box, { x: whole.x + place.x * whole.w, y: whole.y + place.y * whole.h, w: place.width * whole.w, h: place.height * whole.h });
+		if (around) for (const edge of [...used, ...(main.values && main.values.labels !== 'none' ? [main.flat ? 'right' : 'top'] as const : [])]) if (!titled.has(edge)) take(edge, PLACED_GAP);
+		if (chart.plotArea.place?.inner && p.placed) Object.assign(box, p.placed);
 		if (p.counted || (chart.earlierLayout && p.source.graph)) Object.assign(box, { w: Math.max(5, box.w), h: Math.max(5, box.h) });
 		if (box.w < 5 || box.h < 5) return;
 		p.plot = { ...box };
@@ -981,6 +984,9 @@ export const sideOf = (position: XlsLabelPosition | undefined): Side =>
 	position === 'above' || position === 'below' || position === 'left' || position === 'center' ? position : 'right';
 
 /** Draw the axes and all groups that use them into `box`; `spare` is the height a legend took from it. */
+/** Room that Excel leaves around the labels inside a plot area that was placed with them. */
+export const PLACED_GAP = 6.2;
+
 export function drawPlotArea(painter: ChartPainter, box: Box, spare?: number): void {
 	new PlotArea(painter, box, spare).draw();
 }
