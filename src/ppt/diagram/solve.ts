@@ -20,6 +20,8 @@ export class Box {
 	readonly values = new Map<string, number>();
 	/** Bounds that constraints set. */
 	readonly most = new Map<string, Map<Line, number>>();
+	/** Sizes beyond which a rule does not make the box larger. */
+	readonly ceilings = new Map<string, number>();
 	readonly least = new Map<string, Map<Line, number>>();
 	/** Most that rules leave of a value. */
 	readonly caps = new Map<string, number>();
@@ -275,12 +277,13 @@ function basicValue(box: Box, type: string, level: Box, from = Infinity): number
 			return undefined;
 	}
 }
-/** Whether a rule makes the text of a box smaller, so that it starts large. */
-function ruled(box: Box): boolean {
-	const font = ({ type }: Rule): boolean => type === 'primFontSz' || type === 'secFontSz';
-	if (box.node.rules.some(font)) return true;
-	for (let above = box.parent; above; above = above.parent) if (above.node.rules.some((rule) => font(rule) && rule.target.relation !== 'self' && (!rule.target.name || rule.target.name === box.node.name))) return true;
-	return false;
+/** Smallest font that the rules leave a box; infinite without a rule for it. */
+export function leastFont(box: Box, depth = 0): number {
+	const values = box.node.rules.filter(({ type }) => isFont(type)).map(({ value }) => value);
+	for (let above = box.parent; above; above = above.parent) values.push(...above.node.rules.filter(({ type, target }) => isFont(type) && target.relation !== 'self' && (!target.name || target.name === box.node.name)).map(({ value }) => value));
+	// A font that goes by the one of another box is as small as that lets it be.
+	if (!values.length && depth < 4) for (let above: Box | undefined = box; above; above = above.parent) values.push(...above.lines.filter(({ constraint: { type, refType }, source, targets }) => isFont(type) && refType && isFont(refType) && source && source !== box && targets.includes(box)).map(({ source, constraint: { factor } }) => leastFont(source!, depth + 1) * factor));
+	return Math.min(...values);
 }
 function capped(box: Box, type: string, value: number): number {
 	return Math.min(value, box.caps.get(type) ?? Infinity, box.fonts.get(type)?.most ?? Infinity);
@@ -348,6 +351,11 @@ export function zoomed(box: Box, type: 'w' | 'h'): number {
 	for (let up: Box | undefined = box; up; up = up.parent) factor *= type === 'w' ? up.fitX : up.fitY;
 	return factor;
 }
+/** Whether a layout keeps a size of boxes equal of which there is only this one. */
+function isAlone(box: Box, type: string): boolean {
+	for (let above = box.parent; above; above = above.parent) for (const { constraint, targets } of above.lines) if (constraint.type === type && constraint.operator === 'equ' && targets.includes(box)) return targets.length === 1;
+	return false;
+}
 /** Depth from which a box is in another part of the graphic than a second one. */
 function apart(box: Box, other: Box, level: Box): number {
 	let [a, b]: [Box, Box] = [box, other];
@@ -397,6 +405,11 @@ export function evaluateOwn(box: Box, root: Box, budget: Budget): void {
 			else if (operator === 'none' && target.fixed.has(type)) continue;
 			if (operator === 'none' || operator === 'equ') target.factors.set(type, factor);
 			if (operator === 'gte' || operator === 'lte') {
+				// A length that the layout only passes on binds boxes that are kept equal. A single one only does not grow beyond it.
+				if (source === box && operator === 'lte' && refType && /^user[A-Z]$/.test(refType) && isAlone(box, type)) {
+					box.ceilings.set(type, value);
+					continue;
+				}
 				// A side that is no more than one that follows it is not bound by that.
 				if (own && operator === 'lte' && refType !== type && box.lines.some(({ constraint: other, targets: [first] }) => first === box && other.type === refType && other.refType === type && other.operator === 'none' && other.factor * factor >= 1)) continue;
 				// A side that is at least a share of the other one makes that smaller, and does not grow itself.
@@ -413,6 +426,8 @@ export function evaluateOwn(box: Box, root: Box, budget: Budget): void {
 				if (operator === 'lte' && isFont(type) && refType && isFont(refType) && factor < 1) {
 					// A share of another font binds once that font became smaller, in whole points.
 					bounds.get(type)!.set(line, base < (source?.values.get(refType) ?? 0) ? Math.round(value) : Infinity);
+					// It goes before a smaller share of the same font.
+					if (box.lines.some(({ constraint: other, source: from, targets: others }) => from === source && other.type === type && other.refType === refType && other.operator === 'none' && other.factor < factor && others.includes(target))) target.values.set(type, value);
 					continue;
 				}
 				bounds.get(type)!.set(line, value);

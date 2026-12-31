@@ -28,7 +28,7 @@ function constraints(text: string): Item {
 	return { kind: 'constraints', list };
 }
 const rules = (...list: readonly (readonly [type: string, value: number, factor?: number, target?: string])[]): Item =>
-	({ kind: 'rules', list: list.map(([type, value, factor = NaN, target]): Rule => ({ type, target: selector(target && 'ch', target), value, factor, max: NaN })) });
+	({ kind: 'rules', list: list.map(([type, value, factor = NaN, target]): Rule => ({ type, target: target?.startsWith('des:') ? selector('des', target.slice(4)) : selector(target && 'ch', target), value, factor, max: NaN })) });
 const algorithm = (type: string, params: Readonly<Record<string, string>> = {}): Item => ({ kind: 'algorithm', algorithm: { type, params: new Map(Object.entries(params)) } });
 const shape = (type: string, more: { hidden?: boolean; zOrder?: number; adjust?: number } = {}): Item =>
 	({ kind: 'shape', shape: { type, rotation: 0, zOrder: more.zOrder ?? 0, hidden: more.hidden ?? false, picture: false, adjustments: new Map(more.adjust === undefined ? [] : [[1, more.adjust]]), format: [] } });
@@ -175,8 +175,121 @@ function chart(): LayoutDefinition {
 		each(NODES, node('top', '', algorithm('hierRoot'), level, box('node0'), node('row', '', algorithm('hierChild'), branch), aides(aide))),
 	), [['branch', branch], ['aide', aide]]);
 }
+/** Blocks side by side in front of a wide arrow. They are as wide as their texts need. */
+const onArrow = (): LayoutDefinition => definition(node('all', '',
+	algorithm('composite'),
+	constraints('w@ch:back = w * 0.85; h@ch:back = h; ctrX@ch:back = w * 0.5; ctrY@ch:back = h * 0.5; w@ch:row = w; h@ch:row = h * 0.4; ctrX@ch:row = w * 0.5; ctrY@ch:row = h * 0.5'),
+	node('back', 'bgShp', algorithm('sp'), shape('rightArrow')),
+	node('row', '', algorithm('lin'),
+		constraints('userA@ch:node = w; w@ch:node == 0; h@ch:node = h; w@ch:gap = w * 0.05; primFontSz@ch:node == 65'),
+		each(NODES,
+			node('node', 'node1', algorithm('tx'), shape('roundRect'), content('desOrSelf', 'node'), constraints(`userA = 0; w = userA * 0.3; ${margins(0.3)}`), rules(['w', NaN, 1], ['primFontSz', 5])),
+			each(NEXT, node('gap', '', algorithm('sp'))))),
+));
+/** Four blocks on the sides of a square that stands on a corner. */
+const quarters = (): LayoutDefinition => {
+	const places = [[0.29, 0.29], [0.71, 0.29], [0.29, 0.71], [0.71, 0.71]] as const;
+	return definition(node('all', '',
+		algorithm('composite', { ar: '1' }),
+		constraints(['w@ch:back = w; h@ch:back = h; primFontSz@des/node == 65', ...places.map(([x, y], i) => `w@ch:part${i} = w * 0.39; h@ch:part${i} = h * 0.39; ctrX@ch:part${i} = w * ${x}; ctrY@ch:part${i} = h * ${y}`)].join(';')),
+		choose({ steps: NODES, func: 'cnt', operator: 'gte', value: '1' }, [
+			node('back', 'bgShp', algorithm('sp'), shape('diamond')),
+			...places.map((_, i) => node(`part${i}`, 'node1', algorithm('tx'), shape('roundRect'), { kind: 'content', steps: steps(['ch', 'node', 1, { start: i + 1 }], ['desOrSelf', 'node']) } as Item, constraints(margins(0.3)), SMALL)),
+		], []),
+	));
+};
+/** Circles around the one of the first node, joined with it by lines. */
+const wheel = (): LayoutDefinition => {
+	const inside = constraints(`h = w; ${margins(0.05)}`);
+	return definition(node('all', '',
+		choose({ steps: steps(['ch', 'node', 1], ['ch', 'node']), func: 'cnt', operator: 'lte', value: '1' }, [algorithm('cycle', { stAng: '90', spanAng: '360', ctrShpMap: 'fNode' })], [algorithm('cycle', { stAng: '0', spanAng: '360', ctrShpMap: 'fNode' })]),
+		constraints('w@ch:middle = w; w@ch:node == w@ch:middle; sp = w@ch:node * 0.3; sibSp = w@ch:node * 0.3; primFontSz@ch:middle = 65; primFontSz@des:node == 65; primFontSz@des:lineText = 55; primFontSz@des:lineText <= primFontSz@ch:middle * 0.8'),
+		each(steps(['ch', 'node', 1]),
+			node('middle', 'node0', algorithm('tx'), shape('ellipse'), content('self'), inside, SMALL),
+			each(steps(['ch']),
+				each(steps(['self', 'parTrans']), node('line', 'parChTrans1D2',
+					algorithm('conn', { dim: '1D', begPts: 'auto', endPts: 'auto', begSty: 'noArr', endSty: 'noArr' }), shape('conn'), content('self'),
+					constraints('connDist = 0; userA@ch = connDist; w = 1; h = 5; begPad = 0; endPad = 0'),
+					node('lineText', '', algorithm('tx', { autoTxRot: 'grav' }), shape('rect', { hidden: true }), content('self'), constraints('userA = 0; w = userA * 0.05; h = userA * 0.05; lMarg = 1; rMarg = 1; tMarg = 0; bMarg = 0'), rules(['w', NaN, 0.8], ['h', NaN, 1], ['primFontSz', 5])))),
+				each(steps(['self', 'node']), node('node', 'node1', algorithm('tx', { txAnchorVertCh: 'mid' }), shape('ellipse'), content('desOrSelf', 'node'), inside, SMALL)))),
+	));
+};
+/** Texts around a circle with bent arrows between them. */
+const turning = (): LayoutDefinition => {
+	const several = { steps: steps(['par', 'doc'], ['ch', 'node']), func: 'cnt', operator: 'gt', value: '1' };
+	return definition(node('all', '',
+		algorithm('cycle', { stAng: '0', spanAng: '360' }),
+		constraints('diam = 1; w@ch:node = w; w@ch/sibTrans = w@ch:node * 0.5; h@ch/sibTrans == 0; diam@ch/sibTrans == diam; sibSp = w@ch:node * 0.15; w@ch:room = sibSp * 2.8; primFontSz@ch:node == 65'),
+		rules(['diam', Infinity]),
+		each(NODES,
+			choose(several, [node('room', '', algorithm('sp'), constraints('h = w'))], []),
+			node('node', 'revTx', algorithm('tx', { txAnchorVertCh: 'mid' }), shape('rect'), content('desOrSelf', 'node'), constraints(`h = w; ${margins(0.1)}`), SMALL),
+			choose(several, [each(steps(['followSib', 'sibTrans', 1, { hideLast: false }]), node('turn', 'node1', algorithm('conn', { connRout: 'curve', begPts: 'radial', endPts: 'radial' }), shape('conn'), content('self'), constraints('h = w * 0.65; begPad = 0; endPad = 0')))], [])),
+	));
+};
+/** Heads side by side, each with its list right below it: boxes, or arrows that lie in each other. */
+const columns = (isArrow: boolean): LayoutDefinition => {
+	const [gap, side] = isArrow ? ['h@ch:head * 1.125', 'w@ch:head * 0.8'] : ['h@ch:head', 'w@ch:head'];
+	const [headMargins, listMargins] = isArrow
+		? ['tMarg = primFontSz * 0.105; bMarg = primFontSz * 0.105; rMarg = primFontSz * 0.105; lMarg = primFontSz * 0.315', margins(0)]
+		: ['tMarg = primFontSz * 0.32; bMarg = primFontSz * 0.32', 'tMarg = primFontSz * 0.42; lMarg = primFontSz * 0.42; bMarg = primFontSz * 0.63'];
+	const row = (full: boolean): readonly Item[] => (full ? [
+		constraints(`h@ch:column = h; w@ch:column = w; w@des:head = 0; h@des:head == 0; w@des:list = 0; h@des:list == 0; primFontSz@des:head = 65; secFontSz@des:list == primFontSz@des:head; h@des:head = primFontSz@des:head * ${isArrow ? 1.5 : 0.8}; h@des:list = primFontSz@des:head * ${isArrow ? 0.5 : 1.22}; ${isArrow ? 'w@ch:gap == -6' : 'w@ch:gap == w@ch:column * 0.14'}`),
+		rules(['w', 0, NaN, 'column'], ['primFontSz', 5, NaN, 'des:head']),
+		each(NODES,
+			node('column', '', algorithm('composite'),
+				constraints(`l@ch:head = 0; w@ch:head = w; t@ch:head = 0; l@ch:list = 0; w@ch:list = ${side}; t@ch:list = ${gap}`),
+				rules(['h', Infinity]),
+				node('head', isArrow ? 'node1' : 'alignNode1', algorithm('tx'), shape(isArrow ? 'chevron' : 'rect'), content('self'), constraints(`h <= w * 0.4; h = 0; ${headMargins}`), rules(['h', Infinity])),
+				node('list', isArrow ? 'revTx' : 'alignAccFollowNode1', algorithm('tx', { stBulletLvl: '1' }),
+					...(isArrow ? [choose({ steps: NODES, func: 'cnt', operator: 'gte', value: '1' }, [shape('rect')], [shape('rect', { hidden: true })])] : [shape('rect')]),
+					content('des', 'node'), constraints(`secFontSz = 65; primFontSz = secFontSz; h = 0; ${listMargins}`), rules(['h', Infinity]))),
+			each(NEXT, node('gap', '', algorithm('sp')))),
+	] : [
+		constraints('w@ch:head = w; h@des:head == 0; primFontSz@des:head == 65; w@ch:gap = w@ch:head * -0.1'),
+		each(NODES,
+			node('head', 'node1', algorithm('tx'), shape('chevron'), content('self'), constraints(`h == w * 0.4; ${headMargins}`), SMALL),
+			each(NEXT, node('gap', '', algorithm('sp')))),
+	]);
+	return definition(node('all', '', algorithm('lin'),
+		...(isArrow ? [choose({ steps: steps(['des', 'node']), func: 'maxDepth', operator: 'gte', value: '2' }, row(true), row(false))] : row(true))));
+};
+/** Rows of arrows that lie in each other: a node and those of the second level. */
+const trains = (): LayoutDefinition => {
+	const inside = constraints('primFontSz = 65; lMarg = primFontSz * 0.1; rMarg = 0; tMarg = primFontSz * 0.05; bMarg = primFontSz * 0.05');
+	return definition(node('all', '',
+		algorithm('lin', { linDir: 'fromT', vertAlign: 'mid', nodeHorzAlign: 'l', nodeVertAlign: 't', fallback: '2D' }),
+		constraints('w@des:first = w; h@des:first == w@des:first * 0.4; w@des:next = w@des:first * 0.83; h@des:next == w@des:next * 0.4; w@des:firstGap == w@des:first * -0.13; w@des:nextGap == w@des:next * -0.14; h@ch:gap == h@des:first * 0.14; primFontSz@des:next == 0; primFontSz@des:first == 0'),
+		each(NODES,
+			node('row', '', algorithm('lin', { nodeHorzAlign: 'l', nodeVertAlign: 'mid', fallback: '2D' }),
+				node('first', 'node1', algorithm('tx'), shape('chevron'), content('self'), inside, SMALL),
+				each(steps(['ch', 'parTrans', 1]), node('firstGap', '', algorithm('sp'))),
+				each(NODES,
+					node('next', 'alignAccFollowNode1', algorithm('tx'), shape('chevron'), content('desOrSelf', 'node'), inside, SMALL),
+					each(NEXT, node('nextGap', '', algorithm('sp'))))),
+			choose({ steps: steps(['self', 'node']), func: 'revPos', operator: 'gte', value: '2' }, [node('gap', '', algorithm('sp'))], [])),
+	));
+};
+/** A tree that grows down. Each node is a card in front of a coloured one. */
+function cards(): LayoutDefinition {
+	const level = constraints('bendDist@des/parTrans = sp * 0.5');
+	const card = (back: string, front: string): NodeSpec => node('card', '', algorithm('composite'),
+		constraints('w@ch:back = w * 0.9; h@ch:back = w@ch:back * 0.635; t@ch:back = 0; l@ch:back = 0; w@ch:front = w * 0.9; h@ch:front = w@ch:front * 0.635; t@ch:front = w * 0.095; l@ch:front = w * 0.1'),
+		{ ...node('back', back, algorithm('sp'), shape('roundRect', { adjust: 0.1 })), moveWith: 'front' },
+		node('front', front, algorithm('tx'), shape('roundRect', { adjust: 0.1 }), content('self'), constraints(margins(0.3)), SMALL));
+	const part = (depth: number, rest: Loop): Loop => each(steps(['ch']),
+		each(steps(['self', 'parTrans', 1]), node('line', '',
+			algorithm('conn', { dim: '1D', endSty: 'noArr', connRout: 'bend', bendPt: 'end', begPts: 'bCtr', endPts: 'tCtr', srcNode: 'back', dstNode: 'back' }), shape('conn', { zOrder: -99999 }), content('self'), constraints('begPad = 0; endPad = 0'))),
+		each(steps(['self', 'node']), node('branch', '', algorithm('hierRoot'), level, card(`node${depth}`, `fgAcc${depth}`), node('row', '', algorithm('hierChild', { linDir: 'fromL' }), rest))));
+	const last = part(4, { kind: 'forEach', ref: 'branch', steps: [], body: [] });
+	return definition(node('tree', '',
+		algorithm('hierChild', { linDir: 'fromL' }),
+		constraints('primFontSz@des/node == 65; w@des:card = w; h@des:card = w@des:card * 0.667; sibSp = w@des:card * 0.1; sibSp@des:row = w@des:card * 0.1; sp@des:top = h@des:card * 0.25; sp@des:branch = h@des:card * 0.25'),
+		each(NODES, node('top', '', algorithm('hierRoot'), level, card('node0', 'fgAcc0'), node('row', '', algorithm('hierChild', { linDir: 'fromL' }), part(2, part(3, last))))),
+	), [['branch', last]]);
+}
 const BASE = 'urn:microsoft.com/office/officeart/2005/8/';
-const LAYOUTS: Readonly<Record<string, () => LayoutDefinition>> = { default: blocks, vList2: list, process1: process, process2: steep, cycle2: ring, orgChart1: chart, hChevron3: arrows, equation1: sum, hierarchy2: sideways, pyramid1: () => pyramid(true), pyramid3: () => pyramid(false) };
+const LAYOUTS: Readonly<Record<string, () => LayoutDefinition>> = { default: blocks, vList2: list, process1: process, process2: steep, cycle2: ring, orgChart1: chart, hChevron3: arrows, equation1: sum, hierarchy2: sideways, pyramid1: () => pyramid(true), pyramid3: () => pyramid(false), hProcess9: onArrow, matrix3: quarters, radial1: wheel, cycle1: turning, hList1: () => columns(false), chevron1: () => columns(true), lProcess3: trains, hierarchy1: cards };
 /** Those that show the nodes of the first level only. */
 const FLAT: ReadonlySet<string> = new Set(['hChevron3', 'pyramid1', 'pyramid3']);
 export const isFlat = (id: string): boolean => id.startsWith(`${BASE}layout/`) && FLAT.has(id.slice(BASE.length + 7));
@@ -185,11 +298,15 @@ export const stockLayout = (id: string): LayoutDefinition | undefined => (id.sta
 
 const MAIN = ['node0', 'node1', 'node2', 'node3', 'node4'];
 const AIDES = ['asst1', 'asst2', 'asst3'];
+/** Cards in front of the nodes. */
+const FRONTS = ['fgAcc0', 'fgAcc2', 'fgAcc3', 'fgAcc4'];
 const LINES = ['parChTrans1D1', 'parChTrans1D2', 'parChTrans1D3', 'parChTrans1D4'];
 /** Numbers of the line, fill and effect of the theme for shapes, for arrows and for plain lines, and the colour of the text. */
 const STYLES: Readonly<Record<string, readonly [shape: string, arrow: string, line: number, text: string]>> = {
 	simple1: ['210', '010', 2, 'lt1'], simple2: ['311', '011', 2, 'lt1'], simple3: ['021', '021', 2, 'dk1'], simple4: ['032', '032', 1, 'lt1'], simple5: ['033', '033', 2, 'lt1'],
 };
+/** The same numbers for shapes in columns, by the number of the style. */
+const ALIGNED: Readonly<Record<string, readonly string[]>> = { 1: ['2', '1', '0'], 2: ['2', '1', '1'], 3: ['1', '2', '1'], 4: ['1', '3', '2'], 5: ['1', '3', '3'] };
 /** The plain quick styles, for the labels that the layouts here use. */
 export function stockStyle(id: string): XmlElement | undefined {
 	const known = id.startsWith(`${BASE}quickstyle/`) && Object.hasOwn(STYLES, id.slice(BASE.length + 11)) ? STYLES[id.slice(BASE.length + 11)] : undefined;
@@ -201,7 +318,7 @@ export function stockStyle(id: string): XmlElement | undefined {
 		const reference = (kind: string, idx: string | undefined): XmlElement => element(kind, { idx });
 		return element('dgm:styleLbl', { name }, [...(MAIN.includes(name) || AIDES.includes(name) ? depth : []), element('dgm:style', {}, [reference('a:lnRef', line), reference('a:fillRef', fill), reference('a:effectRef', effect), element('a:fontRef', { idx: 'minor' }, color ? [element('a:schemeClr', { val: color })] : [])])]);
 	};
-	return element('dgm:styleDef', {}, [...[...MAIN, ...AIDES].map((name) => label(name, [...shapes], text)), label('sibTrans2D1', [...arrows], text), ...LINES.map((name) => label(name, [`${lines}`, '0', '0'])), label('revTx', ['0', '0', '0'])]);
+	return element('dgm:styleDef', {}, [...[...MAIN, ...AIDES].map((name) => label(name, [...shapes], text)), label('sibTrans2D1', [...arrows], text), ...LINES.map((name) => label(name, [`${lines}`, '0', '0'])), label('revTx', ['0', '0', '0']), label('bgShp', ['0', '1', ['4', '5'].includes(id.slice(-1)) ? '2' : id.endsWith('3') ? '1' : '0']), label('alignNode1', ALIGNED[id.slice(-1)]!, text), ...['alignAccFollowNode1', ...FRONTS].map((name) => label(name, [Number(id.slice(-1)) < 3 ? '2' : '1', '1', id.endsWith('5') ? '2' : '0']))]);
 }
 
 /** Colours of node0 to node4, of the arrows, and of the lines of a tree; `x` is the colour of the set. A leading `cycle` or `span` says how a list goes on. */
@@ -247,22 +364,36 @@ export function stockColors(id: string): XmlElement | undefined {
 	const found = id.startsWith(`${BASE}colors/`) ? paletteOf(id.slice(BASE.length + 7)) : undefined;
 	if (!found) return undefined;
 	const { palette, own } = found;
+	const name = id.slice(BASE.length + 7);
 	const list = (kind: string, text: string): XmlElement => {
 		const [first, ...rest] = text.split(' ');
 		const how = first === 'span' || first === 'cycle' ? first : undefined;
 		return element(kind, { meth: how ?? 'repeat' }, (how ? rest : [first!, ...rest]).map((color) => {
-			const [name, change] = color.split('/');
-			const [, by, value] = /^([a-z]+)(\d+)$/.exec(change ?? '') ?? [];
-			return element('a:schemeClr', { val: name === 'x' ? own : name }, by ? [element(`a:${by}`, { val: Number(value) * 1000 })] : []);
+			const [name, ...changes] = color.split('/');
+			return element('a:schemeClr', { val: name === 'x' ? own : name }, changes.map((change) => {
+				const [, by, value] = /^([a-z]+)(\d+)$/.exec(change)!;
+				return element(`a:${by}`, { val: Number(value) * 1000 });
+			}));
 		}));
 	};
 	const label = (name: string, fill: string, line: string, text = 'lt1'): XmlElement => element('dgm:styleLbl', { name }, [list('dgm:fillClrLst', fill), list('dgm:linClrLst', line), text ? list('dgm:txFillClrLst', text) : element('dgm:txFillClrLst')]);
 	const text = palette.text ?? '';
+	/** Colours behind the nodes and of the lists below them. */
+	const [pale, pastel] = [`tint${/^accent[1-6]_4$/.test(name) ? 55 : 40}`, own ? 'x' : palette.nodes[1]!];
+	const back = pastel.split(' ').find((color) => color !== 'span')!;
+	const isPlain = !!own && palette.nodes[0] === 'lt1';
+	const shade = pastel.split(' ').map((color) => (color === 'span' ? color : own ? `${isPlain ? 'lt1' : color}/alpha90/${pale}` : `${color}/${pale}/alpha90`)).join(' ');
+	const front = [`${isPlain ? `x/alpha90/${pale}` : `${name === 'accent0_3' ? 'lt2' : 'lt1'}/alpha90`}`, isPlain ? text : 'dk1'] as const;
+	const edges = [0, 2, 3, 4].map((i, k) => (!own ? palette.nodes[i]! : palette.nodes.length === 1 ? 'x' : palette.lines[k]!));
 	return element('dgm:colorsDef', {}, [
 		...MAIN.map((name, i) => label(name, palette.nodes[i] ?? palette.nodes[0]!, palette.outline ?? 'lt1', text)),
 		...AIDES.map((name, i) => label(name, palette.aides?.[i] ?? palette.nodes[i + 2] ?? palette.nodes[0]!, (i ? undefined : palette.aideLine) ?? palette.outline ?? 'lt1', text)),
 		label('sibTrans2D1', palette.arrows, palette.arrowLine ?? palette.arrows, text),
 		...LINES.map((name, i) => label(name, own || 'accent1', palette.lines[i]!, 'tx1')),
+		label('bgShp', `${back}/${pale}`, own && (isPlain || palette.nodes.length === 1) ? 'x' : 'dk1', 'dk1'),
+		label('alignNode1', palette.nodes[1] ?? palette.nodes[0]!, isPlain ? palette.outline! : palette.nodes[1] ?? palette.nodes[0]!, text),
+		label('alignAccFollowNode1', shade, isPlain ? 'x/alpha90' : shade, isPlain ? text : 'dk1'),
+		...FRONTS.map((name, i) => label(name, front[0], edges[i]!, front[1])),
 		label('revTx', 'lt1/alpha0', 'dk1/alpha0', 'tx1'),
 	]);
 }
