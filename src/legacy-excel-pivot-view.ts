@@ -184,7 +184,7 @@ export function grandCaption({ rest }: PivotView): string {
 
 /**
  * What stands for empty results: nothing, or a zero where the table has a text of its own for them.
- * A table that shows them as they are has errors for averages of nothing.
+ * A table that shows them as they are has errors for averages of nothing. The text for errors can be empty.
  */
 export function emptyResults({ extra }: PivotView): { zero: boolean; errors: boolean; text?: string } {
 	const view = viewOf(extra);
@@ -192,9 +192,9 @@ export function emptyResults({ extra }: PivotView): { zero: boolean; errors: boo
 	const own = extra.length >= 6 ? view.getUint16(4, true) : 0xffff;
 	const length = extra.length >= 24 ? view.getUint16(2, true) : 0xffff;
 	const string = new ByteReader(extra, 24);
-	const text = length && length !== 0xffff ? string.chars(length, (string.u8() & 1) !== 0) : undefined;
+	const text = length && length !== 0xffff ? string.chars(length, (string.u8() & 1) !== 0) : '';
 	const hidden = (bits & 0x40) !== 0;
-	return { zero: !hidden || (own !== 0xffff && own > 0), errors: !hidden, ...(bits & 0x20 && text !== undefined ? { text } : {}) };
+	return { zero: !hidden || (own !== 0xffff && own > 0), errors: !hidden, ...(bits & 0x20 ? { text } : {}) };
 }
 
 /** Rows and columns of the page fields above the table, and the place of each one. */

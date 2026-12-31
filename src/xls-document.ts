@@ -59,7 +59,8 @@ import {
 
 export { XLS_LOCALES, xlsLocale } from './legacy-excel-locale.js';
 export type { XlsFormatLetters, XlsLocale, XlsLocaleInput } from './legacy-excel-locale.js';
-export type { XlsPivotCube, XlsPivotCubeCell } from './legacy-excel-pivot-cube.js';
+export type { XlsPivotCube, XlsPivotCubeCell, XlsPivotCubeMember } from './legacy-excel-pivot-cube.js';
+export type { XlsPivotCubeSource, XlsPivotHierarchyInput } from './legacy-excel-pivot-cube-source.js';
 export type { XlsPivotData, XlsPivotQueryInput } from './legacy-excel-pivot-outside.js';
 export type { XlsLinkedWorkbook } from './legacy-excel-calc-links.js';
 export type { XlsCalculationOptions, XlsFunctionCall, XlsCalculationResult, XlsUncalculatedCell } from './legacy-excel-calculate.js';
@@ -967,8 +968,14 @@ export class XlsDocument extends Ole2DocumentBase {
   let node: XlsSheetNode | undefined;
   this.#exclusive(() => {
    const order = this.#model.sheets.map((_, i) => i >= at ? i + 1 : i);
-   this.#edit({ order, names: 'added', activeSheet: true, views: true }, true, editor => copySheet(editor, index, label, at),
-    next => next.sheets.length === count + 1 && next.sheets[at]!.name === label && sameSheet(source, next.sheets[at]!));
+   let pivots: PivotEditor | undefined;
+   this.#edit({ order, names: 'added', activeSheet: true, views: true }, true, editor => {
+    copySheet(editor, index, label, at);
+    if (!source.pivotTables?.some(table => table.cube)) return;
+    pivots = new PivotEditor(editor, this.#model, stream => readCompoundFileStream(this.getBytes(), ['_SX_DB_CUR', stream]), new Date());
+    pivots.separate(at);
+   }, next => next.sheets.length === count + 1 && next.sheets[at]!.name === label && sameSheet(source, next.sheets[at]!),
+   bytes => pivots ? storeStreams(bytes, '_SX_DB_CUR', pivots.changes.streams) : bytes);
    const nodes = [...this.#sheetNodes];
    nodes.splice(at, 0, node = new XlsSheetNode(this, at));
    this.#sheetNodes = Object.freeze(nodes);

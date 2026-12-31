@@ -89,6 +89,10 @@ export interface PivotCacheData {
 		order(places: readonly (readonly [number, number])[]): number;
 		/** Captions of the page fields and what they show. */
 		pages: readonly { name: string; caption: string }[];
+		/** Fields whose members stand in the order that the caller gave. */
+		ordered: ReadonlySet<number>;
+		/** Fields of named sets and of hierarchies without a member for all. */
+		alone: ReadonlySet<number>;
 	};
 }
 
@@ -263,7 +267,7 @@ export function readPivotCache(bytes: Uint8Array): PivotCacheData {
 	const source = cache.fields.slice(0, own);
 	const indexed = source.flatMap((field, i) => (field.items ? [i] : []));
 	const inline = source.flatMap((field, i) => (field.items ? [] : [i]));
-	while (at < records.length && records[at]!.op !== EOF && cache.records.length < MAX_RECORDS) {
+	while (own && at < records.length && records[at]!.op !== EOF && cache.records.length < MAX_RECORDS) {
 		const line: (number | PivotItem)[] = [];
 		if (indexed.length) {
 			const record = records[at++]!;

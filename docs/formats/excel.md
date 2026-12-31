@@ -652,6 +652,7 @@ report.removePivotTable('Units');
 | `classic` | `true` turns a table of Excel 2007 or later into one of Excel 97-2003, without its style, compact layout and newer filters. Without it they are kept. |
 | `locale` | Region for the captions of date groups, such as `'pl-PL'`. |
 | `data`, `externalWorkbook` | Rows, or the other workbook, for a table whose data is outside this one; see below. |
+| `source` | For a new table: a range, a name, a query, another workbook, or an OLAP cube; see below. |
 | `cube` | Results for a table on an OLAP cube; see below. |
 
 `group` puts the values of a source field together:
@@ -745,6 +746,50 @@ report.updatePivotTable('Sales', {
 ```
 
 A member that the table did not have before needs its unique name and caption, `{ name: '[Time].[Yr].&[2021]', caption: '2021' }`, and one inside another level is a list from the outside in: `['North', 'Oslo']`. Members appear in the order of the cells. `levels` names the levels of a hierarchy that was not in use, `pages` the member a hierarchy above the table filters by, and `formats` the number formats of measures. Without it the number formats of the table so far stay, which an empty table does not have.
+
+A new table on a cube takes the cube as its `source`. This package connects to nothing, so give what the cube says about itself, which are the rows that `MDSCHEMA_HIERARCHIES`, `MDSCHEMA_LEVELS`, `MDSCHEMA_MEASURES`, `MDSCHEMA_SETS` and `MDSCHEMA_KPIS` return, and the results as above:
+
+```ts
+report.addPivotTable({
+	name: 'Sales',
+	row: 7,
+	col: 1,
+	source: {
+		cube: 'Sales',
+		connection: 'Provider=MSOLAP;Data Source=server;Initial Catalog=Shop',
+		hierarchies: [
+			{
+				name: '[Place].[Geo]',
+				caption: 'Geo',
+				kind: 'hierarchy',
+				all: '[Place].[Geo].[All]', // `null` for one without a member for all
+				levels: [
+					{ name: '[Place].[Geo].[Country]', caption: 'Country' },
+					{ name: '[Place].[Geo].[City]', caption: 'City', properties: [{ name: '[Place].[Geo].[City].[Mayor]', caption: 'Mayor' }] },
+				],
+			},
+			{ name: '[Time].[Yr]', caption: 'Yr', kind: 'attribute', all: '[Time].[Yr].[All]' },
+			{ name: '[Big Towns]', caption: 'Big Towns', kind: 'set', of: '[Place].[Geo]' },
+			{ name: '[Measures].[Units]', caption: 'Units', kind: 'measure' },
+		],
+	},
+	rows: ['[Place].[Geo]'],
+	columns: ['[Time].[Yr]'],
+	values: [{ field: '[Measures].[Units]' }],
+	cube: { cells, formats: { '[Measures].[Units]': '#,##0' } },
+});
+```
+
+Name everything that the field list of Excel should offer, also what the table does not show. The `cube` of another table can be the source too: `source: { ...table.cube, cube: 'Sales' }`; it has the levels only of hierarchies that this table shows. Every table on a cube has stored data of its own, as in Excel, also on a copied sheet.
+
+- `kind: 'set'` is a named set. `of` names its hierarchy; without it the set lists combinations and needs `levels`. Its members go into `at` under the name of the set. A set cannot filter the table from above.
+- `kind: 'kpi'` is a key indicator. Its goal, status and trend are measures, which `indicator` names and which go into `values`. The indicator itself has no place in a table.
+- Several hierarchies of one dimension can stand in one table.
+- Properties of members go into the members of the cells: `{ name, caption, properties: { Mayor: 'Ada' } }`. Excel shows them in tips. A table that shows them as columns of its own is refused.
+- `calculatedMembers: true` asks for calculated members of hierarchies as well.
+- `members` in `levels` gives the order of the members. Without it the package takes the order from the cells, which is not enough where no part of the table shows two members beside each other.
+- Levels of a new table have no subtotals, as in Excel; `fields: { '[Place].[Geo].[Country]': { subtotals: true } }` adds them.
+- There are no grand totals on an axis with a named set or with a hierarchy without a member for all, as in Excel.
 
 The cube applies filters by label, by value and for the largest members, so give the results that they leave, and `cells: []` when they leave nothing. A field that is sorted by results is sorted anew from the cells. This may need results that the table does not show, such as the total of a column that is not there; without them the members keep the order of the cells. When members come or go, Excel goes on to sort by the row or column at the same place in the list of members, and forgets the sort when there is none; so does this package.
 

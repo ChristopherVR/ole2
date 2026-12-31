@@ -109,9 +109,19 @@ export class XlsWorkbookEditor {
 		return this.stream.globals.filter((record) => record.op === 0x0085);
 	}
 
+	/** Every cell asks for its tab, so this does not go through all records again. */
+	#bound(tab: number): XlsRec | undefined {
+		const { globals } = this.stream;
+		const isBound = (at: number): boolean => globals[at]?.op === 0x0085;
+		if (!isBound(this.#firstBound) || isBound(this.#firstBound - 1)) this.#firstBound = globals.findIndex(({ op }) => op === 0x0085);
+		for (let i = 0; i <= tab; i++) if (!isBound(this.#firstBound + i)) return this.bounds()[tab];
+		return globals[this.#firstBound + tab];
+	}
+	#firstBound = 0;
+
 	/** Substream of a tab. Cell and layout edits need a worksheet. */
 	sheet(tab: number): XlsSubstream {
-		const bound = this.bounds()[tab];
+		const bound = this.#bound(tab);
 		const sheet = bound && this.stream.bounds.get(bound);
 		if (!sheet) refuse('sheet-not-found');
 		if (sheet.kind !== 0x10) refuse('sheet-not-supported');

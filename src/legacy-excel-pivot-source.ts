@@ -4,6 +4,7 @@
  *
  * @module legacy-excel-pivot-source
  */
+import { cubeQuery, type XlsPivotCubeSource } from './legacy-excel-pivot-cube-source.js';
 import { outsideFile, outsidePlace, queryRecords, type OutsidePlace, type XlsPivotQueryInput } from './legacy-excel-pivot-outside.js';
 import { ByteWriter, needsWide, refuse, XlsRefusal } from './legacy-excel-stream-model.js';
 import { ByteReader } from './legacy-excel-workbook-records.js';
@@ -185,8 +186,9 @@ function consolidation(workbook: XlsWorkbook, { ranges }: XlsConsolidationInput)
 /** The records of a source and its `SXVS` type. */
 export function sourceRecords(
 	workbook: XlsWorkbook,
-	source: XlsPivotSourceCells | XlsConsolidationInput | XlsPivotQueryInput,
+	source: XlsPivotSourceCells | XlsConsolidationInput | XlsPivotQueryInput | XlsPivotCubeSource,
 ): { kind: number; records: Item[] } {
+	if ('hierarchies' in source || 'cube' in source) return { kind: 2, records: cubeQuery(source as XlsPivotCubeSource) };
 	if ('query' in source) return { kind: 2, records: queryRecords(source) };
 	if ('ranges' in source) return { kind: CONSOLIDATED, records: consolidation(workbook, source) };
 	return { kind: 1, records: [sourceRecord(workbook, source)] };

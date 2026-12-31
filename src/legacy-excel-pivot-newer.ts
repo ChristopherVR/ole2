@@ -288,6 +288,12 @@ export function applyNewer(view: PivotView, newer: NewerView, names: readonly st
 			filtered = true;
 		} else rest.push(record);
 	}
+	if (!placed && fields.length) {
+		// The first fields of a table on a cube stand behind the hierarchies.
+		const at = rest.map((record) => isPart(record, HIERARCHY_CLASS, END)).lastIndexOf(true);
+		if (at < 0) refuse('pivot-version-not-supported');
+		rest.splice(at + 1, 0, ...fields);
+	}
 	if (filters.length && !filtered) {
 		// They stand behind the conditional formats, or else open the part behind the fields.
 		const last = (part: number): number => rest.map((record) => isPart(record, part, END)).lastIndexOf(true);

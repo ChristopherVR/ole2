@@ -705,22 +705,66 @@ export interface XlsPivotMember {
 	caption: string;
 }
 
-/** Hierarchy or measure of a cube, as `cube.hierarchies` lists them. */
+/** A level of a hierarchy. */
+export interface XlsPivotLevel extends XlsPivotMember {
+	/** Properties of its members, such as the population of cities: unique names of the level and the property. */
+	properties?: readonly XlsPivotMember[];
+	/** Members in their order. */
+	members?: readonly XlsPivotMember[];
+}
+
+/** Hierarchy, measure, named set or key indicator of a cube, as `cube.hierarchies` lists them. */
 export interface XlsPivotHierarchy {
 	/** Unique name, such as `[Place].[Geo]`. */
 	name: string;
 	caption: string;
-	kind: 'hierarchy' | 'attribute' | 'measure';
+	kind: 'hierarchy' | 'attribute' | 'measure' | 'set' | 'kpi';
 	axis?: 'rows' | 'columns' | 'pages' | 'values';
 	/** The levels that the table shows, with the members it had at its last refresh. */
-	levels?: { name: string; caption: string; members: XlsPivotMember[] }[];
+	levels?: (XlsPivotLevel & { members: XlsPivotMember[] })[];
 	/** Caption of the member that filters the table, for one above it. */
 	page?: string;
+	/** Unique name of the member for all, such as `[Place].[Geo].[All]`; `null` for a hierarchy without one. */
+	all?: string | null;
+	/** Unique name of the member that counts where the table does not show the hierarchy, when it is not the one for all. */
+	default?: string;
+	/** Unique name of the dimension, such as `[Place]`. */
+	dimension?: string;
+	/** The attribute that tells the members of its dimension apart. */
+	key?: boolean;
+	/** Belongs to a dimension of time. */
+	time?: boolean;
+	/** Not offered to the user. */
+	hidden?: boolean;
+	/** Folder in the list of fields. */
+	folder?: string;
+	/** Name of the measure group of a measure or key indicator. */
+	group?: string;
+	/** Unique name of the hierarchy whose members a named set lists; absent when it lists combinations. */
+	of?: string;
+	/** Icons that show a result of a key indicator, by the number in MS-XLS 2.4.273.46. */
+	icons?: number;
+	/** Unique names of the measures of a key indicator. */
+	indicator?: { value?: string; goal?: string; status?: string; trend?: string; weight?: string; time?: string };
+}
+
+/** A measure group with the unique names of the dimensions it uses. */
+export interface XlsPivotMeasureGroup {
+	name: string;
+	caption: string;
+	dimensions: readonly string[];
 }
 
 /** What the workbook knows of the cube behind a table. */
 export interface XlsPivotCubeInfo {
 	hierarchies: XlsPivotHierarchy[];
+	/** OLE DB connection. */
+	connection?: string;
+	/** Dimensions besides the one of the measures. */
+	dimensions?: XlsPivotMember[];
+	measureGroups?: XlsPivotMeasureGroup[];
+	/** Set when the table shows calculated members of its hierarchies. */
+	calculatedMembers?: boolean;
 }
 
 export interface XlsPivotTable {

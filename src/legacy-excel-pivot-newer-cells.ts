@@ -125,6 +125,18 @@ export function newerCells(view: PivotView, newer: NewerView, texts: PivotTexts)
 		before = type ? path.slice(0, -1) : path;
 	});
 
+	// A cube returns no place for a value that has no result anywhere in the row or column of its own.
+	const inRows = rows.includes(VALUES);
+	const known = new Map<PivotLine, boolean>();
+	const returned = (line: PivotLine, column: PivotLine): boolean => {
+		if (!texts.cube!(line, column)) return false;
+		const own = inRows ? line : column;
+		if (!inRows && !columns.includes(VALUES)) return true;
+		let any = known.get(own);
+		if (any === undefined) known.set(own, (any = (inRows ? columnLines : view.rowLines).some((other) => texts.cell(inRows ? own : other, inRows ? other : own, own.value) !== null)));
+		return any;
+	};
+
 	// Labels of the rows, and the results.
 	const compact = isLeft(view, newer);
 	const left = (level: number): PivotLook => {
@@ -162,7 +174,7 @@ export function newerCells(view: PivotView, newer: NewerView, texts: PivotTexts)
 		const bare = isBare(view, rows, line);
 		columnLines.forEach((column, c) => {
 			const index = type === BLANK_LINE && rows.includes(VALUES) ? 0 : rows.includes(VALUES) ? line.value : columns.includes(VALUES) ? column.value : 0;
-			add(r, firstDataCol + c, bare ? null : texts.cell(line, column, index), texts.cube && (bare || !texts.cube(line, column)) ? { numFmt: 0 } : { numFmt: values[index]!.numFmt });
+			add(r, firstDataCol + c, bare ? null : texts.cell(line, column, index), texts.cube && (bare || !returned(line, column)) ? { numFmt: 0 } : { numFmt: values[index]!.numFmt });
 		});
 		before = type ? path.slice(0, -1) : path;
 	});
