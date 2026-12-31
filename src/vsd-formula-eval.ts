@@ -9,7 +9,6 @@ import {
 	datePartsOf,
 	dayNumber,
 	formatDate,
-	formatDuration,
 	fullYear,
 	parseDateText,
 	type VsdDateParts,
@@ -277,12 +276,41 @@ function dateOf(value: VsdFormulaValue): number {
 	return numberOf(value).value;
 }
 
+/** Functions whose results Visio counts with, and those that calculate. Others were not measured. */
+const COUNTING = new Set(
+	'BITAND BITNOT BITOR BITXOR BLUE DAY DAYOFYEAR GREEN HOUR HUE LUM MINUTE MONTH RED SAT SECOND WEEKDAY YEAR'.split(' '),
+);
+const CALCULATING = new Set(
+	('ABS CEILING COS FIND FLOOR ID INT INTUP LEN LN LOG10 MAX MIN MODULUS PAGECOUNT PAGENUMBER POW ROUND SEGMENTCOUNT ' +
+		'SIGN SIN SQRT SUM TRUNC TYPE').split(' '),
+);
+const USER_SECTION = 0xf2;
+
 /** Whether a whole number is one that Visio counts with, which it shows without decimals, or the result of
  * a calculation. Undefined where that is not known. */
-function isCount(node: VsdFormulaNode): boolean | undefined {
-	if (node.kind === 'group') return isCount(node.operand);
-	if (node.kind === 'number') return node.value >= 0 && node.value <= 0xffff;
-	return node.kind === 'binary' ? false : undefined;
+function isCount(evaluator: Evaluator, node: VsdFormulaNode, value: number): boolean | undefined {
+	switch (node.kind) {
+		case 'group':
+			return isCount(evaluator, node.operand, value);
+		case 'number':
+			return node.value >= 0 && node.value <= 0xffff;
+		case 'negate':
+		case 'binary':
+			return false;
+		case 'cell':
+			// Cells of the user hold calculated numbers, whatever their formula is.
+			return node.address.section === USER_SECTION ? false : undefined;
+		case 'call': {
+			const { name, arguments: items } = node;
+			if (name === 'IF') return isCount(evaluator, items[truthOf(evaluator.run(items[0]!)) ? 1 : 2]!, value);
+			if (name === 'GUARD') return isCount(evaluator, items[0]!, value);
+			// The place in a list is a count, but not that there is none.
+			if (name === 'LOOKUP') return value >= 0;
+			return COUNTING.has(name) || (CALCULATING.has(name) ? false : undefined);
+		}
+		default:
+			return undefined;
+	}
 }
 
 type Call = (evaluator: Evaluator, items: readonly VsdFormulaNode[]) => VsdFormulaValue;
@@ -538,9 +566,14 @@ const FUNCTIONS: Readonly<Record<string, Call>> = {
 		const [value, picture] = evaluator.values(items);
 		const shape = textOfValue(picture!);
 		if (value!.kind === 'number' && value.unit === UNIT_NUMBER && /^@[+-]?$/.test(shape) && Number.isInteger(value.value)) {
-			const whole = isCount(items[0]!);
+			const whole = isCount(evaluator, items[0]!, value.value);
 			if (whole === undefined) return unsupported('unsupported-formula-picture');
 			if (whole) return vsdText(`${value.value}`);
+		}
+		// An entry of a list that has a unit is not taken as it is written.
+		if (value!.kind === 'text' && shape.includes('@') && items[0]!.kind === 'call' && items[0]!.name === 'INDEX') {
+			const unit = parseVsdNumberText(value!.value)?.unit ?? UNIT_NUMBER;
+			if (unit !== UNIT_NUMBER) return unsupported('unsupported-formula-picture');
 		}
 		return vsdText(formatVsdValue(value!, shape));
 	},
@@ -869,11 +902,17 @@ export function formatVsdValue(value: VsdFormulaValue, picture: string): string 
 	}
 	const amount = numberOf(value);
 	const kind = amount.power === 1 ? kindOf(amount) : '';
-	let output: string | undefined;
 	if ((kind === 'date' || value.kind === 'currency') && (numbered || /^@[+-]?$/.test(picture))) {
 		if (!locale) return unsupported('unsupported-formula-picture');
 		const text = textOfValue(value);
 		return picture === '@+' ? text.toUpperCase() : picture === '@-' ? text.toLowerCase() : text;
+	}
+	const bare = picture.replace(/"[^"]*"|'[^']*'|\\./g, '');
+	const isNumber = /[#0]/.test(bare);
+	if (isNumber && value.kind === 'number' && amount.unit === UNIT_NUMBER && /[eE]/.test(bare.replace(/0E\+0/, ''))) return failValue();
+	if (!numbered && !isNumber && (kind === 'date' || /^[dMyhHmsCcT]/.test(picture) || /\[([hmsdw])\1?\]/i.test(bare))) {
+		if (amount.value < 0) return failValue();
+		return formatDate(amount.value, picture, locale) ?? unsupported('unsupported-formula-picture');
 	}
 	if (value.kind === 'currency') {
 		// The unit of an amount is its currency; a dollar sign in the picture is left out.
@@ -890,14 +929,7 @@ export function formatVsdValue(value: VsdFormulaValue, picture: string): string 
 			return `"${part[0] === 'u' ? unit.toLowerCase() : unit.toUpperCase()}"`;
 		});
 	}
-	if (kind === 'date' || (!numbered && /^[dMyhHmsCcT]/.test(picture))) {
-		if (amount.value < 0) return failValue();
-		output = kind === 'date' && /^(?:"[^"]*"| )*(?:[#0][#0,]*(?:\.[#0]+)?|0\/\d+)-?(?: |u+|U+)*$/.test(picture)
-			? formatVsdPicture(amount, picture)
-			: formatDate(amount.value, picture, locale);
-	} else if (kind === 'duration') output = formatDuration(amount.value, picture) ?? formatVsdPicture(amount, picture);
-	else if (numbered) output = formatVsdEscape(amount, Number(numbered[1]));
-	else output = formatVsdPicture(amount, picture);
+	const output = numbered ? formatVsdEscape(amount, Number(numbered[1])) : formatVsdPicture(amount, picture);
 	return output ?? unsupported('unsupported-formula-picture');
 }
 

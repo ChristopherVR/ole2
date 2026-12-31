@@ -414,3 +414,8 @@ All of these were compared with Visio 16.
   `native-paths.vsd`). `unit-results.json` adds 2,150 formulas with units, money, dates and pictures, and
   `native-polylines.vsd` places along polylines. In samples held back from the search, 5,691 formulas with
   units and money and 4,703 places along polylines were calculated without a wrong one; 9 and 127 were refused.
+  Later 4,000 `FORMAT` formulas with pictures put together at random were tried that were not used to find the rules:
+  3,893 had the text of Visio, 107 were refused and none differed; of 600 with money or texts 238 were calculated and
+  none differed (`picture-results.json` holds a part of them and of
+  the samples for the calendars of East Asia). Visio looks for a place along a polyline in 25 steps and may stop at a
+  wrong one. With the same steps all of 2,450 new places were equal (`polyline-places.json`).

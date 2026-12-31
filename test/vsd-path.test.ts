@@ -4,7 +4,8 @@ import { readVsdCell, vsdFormulaContext, vsdFormulaNames } from '../src/vsd-cell
 import { evaluateVsdFormulaNode } from '../src/vsd-formula-eval.js';
 import { decompileVsdFormula, parseVsdFormula, resolveVsdCell } from '../src/vsd-formula-text.js';
 import type { VsdFormulaValue } from '../src/vsd-formula-value.js';
-import { readVsdDrawing } from '../src/vsd-reader.js';
+import { readVsdDrawing, type VsdGeometryRow } from '../src/vsd-reader.js';
+import { VsdPath } from '../src/vsd-path.js';
 import { VsdPageSheets } from '../src/vsd-shape-edit.js';
 import { VsdDocument } from '../src/index.js';
 
@@ -21,12 +22,12 @@ const numbers = (value: VsdFormulaValue): readonly number[] => {
 describe('VSD functions along a path', () => {
 	it.each([
 		['of every kind of row', 'native-paths.vsd', 623, {}],
-		// Places where rounding decides, and lengths for which Visio often names a wrong place.
+		// Places where rounding decides.
 		[
 			'of polylines',
 			'native-polylines.vsd',
-			517,
-			{ 'Between lines': 1, Closed: 1, 'No corner first': 1, 'Two parts': 1, 'Many corners': 3, 'Short start': 15 },
+			535,
+			{ 'Between lines': 1, Closed: 1, 'No corner first': 1, 'Two parts': 1 },
 		],
 	])('gives the results that Visio 16 stored for outlines %s', (_, name, count, unknown) => {
 		const drawing = readVsdDrawing(fixture(name));
@@ -69,6 +70,31 @@ describe('VSD functions along a path', () => {
 		}
 		expect(refused).toEqual(unknown);
 		expect(same).toBe(count);
+	});
+
+	it('finds the places along polylines that Visio 16 finds, also the wrong ones', () => {
+		const cases = JSON.parse(new TextDecoder().decode(fixture('polyline-places.json'))) as {
+			readonly p: readonly (readonly [number, number])[];
+			readonly pre?: readonly [number, number];
+			readonly post?: readonly [number, number];
+			readonly t: readonly number[];
+			readonly at: readonly (readonly [number, number])[];
+		}[];
+		const line = ([x, y]: readonly [number, number]) => ({ kind: 'lineTo', x, y }) as const;
+		const point = ([x, y]: readonly [number, number]) => ({ x, y });
+		for (const { p, pre, post, t, at } of cases) {
+			const rows: VsdGeometryRow[] = [
+				{ kind: 'moveTo', ...point(p[0]!) },
+				...(pre ? [line(pre)] : []),
+				{ kind: 'polylineTo', ...point(p.at(-1)!), relativeX: false, relativeY: false, points: p.slice(1, -1).map(point) },
+				...(post ? [line(post)] : []),
+			];
+			const path = VsdPath.from(rows, { width: 1, height: 1 })!;
+			t.forEach((share, i) => {
+				const found = path.point(share)!;
+				expect(Math.hypot(found.x - at[i]![0], found.y - at[i]![1]), JSON.stringify({ p, share })).toBeLessThan(2e-6);
+			});
+		}
 	});
 
 	it('follows the shape as it changes', () => {

@@ -73,13 +73,34 @@ describe('results of VSD formulas with units, money and dates', () => {
 		}
 	});
 
+	it('has the texts of Visio 16 for pictures put together at random', { timeout: 30_000 }, () => {
+		const samples = JSON.parse(new TextDecoder().decode(read('picture-results.json'))) as [string, string][];
+		let refused = 0;
+		for (const [formula, text] of samples) {
+			let result: VsdFormulaValue;
+			try {
+				result = run(formula);
+			} catch (failure) {
+				if (failure instanceof VsdFormulaFailure) result = { kind: 'error', code: failure.code };
+				else {
+					expect((failure as Error).message, formula).toMatch(/unsupported-formula|unknown-formula|locale-dependent/);
+					refused++;
+					continue;
+				}
+			}
+			if (result.kind === 'error') expect(text, formula).toMatch(/^#/);
+			else expect(result.kind === 'text' && result.value, formula).toBe(text);
+		}
+		expect(samples).toHaveLength(1866);
+		expect(refused).toBe(91);
+	});
+
 	it.each([
 		'FORMAT(CY(5,"EUR"),"0 uu")',
 		'FORMAT(2 p 7.5,"u 0.0")',
-		'FORMAT(HOUR(0.5),"@")',
-		'FORMAT((3 acre)^3,"0 u")',
-		'FORMAT(DATE(2020,1,1),"[h]")',
-		'FORMAT(DATE(2020,1,1),"M0")',
+		'FORMAT(DATE(2020,1,1),"M/0")',
+		'FORMAT(-3,"0;0")',
+		'FORMAT(5,"0.d0")',
 		'CY(5,"SYS")',
 		'CY(3e12,"USD")',
 	])('refuses %s', (formula) => {

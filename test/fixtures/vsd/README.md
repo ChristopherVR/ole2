@@ -129,7 +129,9 @@ drawing was saved and opened again (`measure-jump-edits.ps1`).
 inches on the page. `export-outlines.ps1` makes the exports and `outlines-from-svg.mjs` collects the points.
 
 `unit-results.json` lists 2,150 formulas with units, money, dates and pictures, and what Visio 16 made of them.
-`measure-unit-results.ps1` calculates the list again.
+`measure-unit-results.ps1` calculates the list again. `picture-results.json` lists 1,866 texts that Visio 16 made with
+`FORMAT` and pictures put together at random, with calendars of East Asia and lengths of time among them
+(`measure-picture-results.ps1`), and `polyline-places.json` places along 45 polylines (`measure-polyline-places.ps1`).
 
 `native-money.vsd` was made by `generate-native-money-fixture.ps1`: amounts of money in several currencies, as Visio
 stores them in the rows of a shape.
