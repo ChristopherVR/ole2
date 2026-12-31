@@ -408,6 +408,12 @@ All of these were compared with Visio 16.
   connection points (285), 1,200 from a point to a whole shape (646) and 550 between shapes that overlap, in all styles
   (188). In 751 from a point to a whole shape just before them two differed, and the rule was made narrower. 500 more
   between shapes that overlap gave 280. `led-routes.json` holds 280 connectors of these rounds.
+- **Connectors between points, measured again.** Of nine rounds of new numbers between two connection points eight still had
+  one to three wrong lines, and the rules were made narrower after each. The last round was made after that: of 1,480
+  connectors 1,149 were written, none differed from Visio, and 331 were refused. They were 500 between two shapes alone
+  (433 written), 500 with other shapes near (405) and 480 with other spacing (311). About half of them were on grids.
+  Of 1,199 from a point to a whole shape 885 were written and none differed. `led-points-turned.json` holds 12 of the
+  connectors that were wrong before.
 - **Pages with several connectors.** 750 pages were drawn event by event in Visio and by this package, again with new
   numbers: 2,883 of 3,027 new connectors, 1,294 of 1,330 moves of shapes, 333 changes of `ConFixedCode`, 118 deleted
   connectors and 122 of 123 changes of the order came out as in Visio, the others were refused, and none differed. For the

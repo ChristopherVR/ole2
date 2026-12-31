@@ -462,7 +462,22 @@ export function vsdPointRoute(from: VsdGluedPoint, to: VsdGluedPoint): Point[] |
 export function vsdPointDetour(from: VsdGluedPoint, to: VsdGluedPoint, obstacles: readonly VsdBox[], spacing: VsdRouteSpacing): Point[] | undefined {
 	const [leave, enter] = [from.side ?? edgeOf(from), to.side ?? edgeOf(to)];
 	if (!leave || !enter || !isOnSide(from, leave) || !isOnSide(to, enter)) return undefined;
-	return vsdMazeRoute({ ...from, side: leave }, { ...to, side: enter }, obstacles, spacing);
+	const path = vsdMazeRoute({ ...from, side: leave }, { ...to, side: enter }, obstacles, spacing);
+	return path && !isBesideOther(path, [from.box, to.box], obstacles, spacing) ? path : undefined;
+}
+
+/** Whether a line keeps its distance from a third shape and from neither of the two that are joined. Visio often went
+ * another way then. */
+function isBesideOther(path: readonly Point[], ends: readonly VsdBox[], obstacles: readonly VsdBox[], { avenueSize }: VsdRouteSpacing): boolean {
+	const isBeside = (boxes: readonly VsdBox[], axis: 'x' | 'y', at: number): boolean => boxes.some((box) => {
+		const [low, high] = axis === 'x' ? [box.left, box.right] : [box.bottom, box.top];
+		const pad = avenueSize[axis] / 2;
+		return Math.abs(at - low + pad) < 1e-4 || Math.abs(at - high - pad) < 1e-4;
+	});
+	return path.slice(1, -2).some((point, i) => {
+		const axis = Math.abs(point.x - path[i + 2]!.x) < EPSILON ? 'x' : 'y';
+		return !isBeside(ends, axis, point[axis]) && isBeside(obstacles, axis, point[axis]);
+	});
 }
 
 /** The same past other shapes that are not near it. */

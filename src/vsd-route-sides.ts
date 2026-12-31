@@ -90,6 +90,7 @@ const EPSILON = 1e-6;
 const APART = 0.375;
 /** Ways that are nearly equally long are left to rounding. */
 const ROUNDING = 1e-3;
+const SIDES: readonly Side[] = ['B', 'R', 'T', 'L'];
 /** Next to an end of a shape the choice changes, somewhere in these widths. */
 const PAST = 0.126;
 const WITHIN = 0.249;
@@ -179,7 +180,13 @@ export function vsdEndAtWhole(from: VsdMazeEnd, to: VsdBox, isBegin: boolean): V
 	if (!entry) return limited?.length || isUnsure ? null : undefined;
 	const [side, spot] = [entry[2] as Side, entry[3]!];
 	const end = endAt(side);
-	if (spot === 'm') return end;
+	if (spot === 'm') {
+		// All the way around a shape that is not in line, either of two equally long ways was seen.
+		if (side !== from.side || isUpright(side) !== upright || Math.abs(before - past) < EPSILON) return end;
+		const length = lengthTo(side);
+		const isTied = SIDES.some((other) => other !== side && Math.abs(lengthTo(other) - length) < ROUNDING);
+		return isTied ? undefined : end;
+	}
 	if (isBegin && isUpright(from.side) && common < LEAST_COMMON) return null;
 	const across = isUpright(side);
 	const [[a, b], [c, d]] = [rangeOf(box, across), rangeOf(to, across)];

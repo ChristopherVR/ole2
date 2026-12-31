@@ -227,6 +227,19 @@ function isNear(parts: readonly VsdBox[], others: readonly VsdBox[]): boolean {
 	return others.some((box) => box.left < right && box.right > left && box.bottom < top && box.top > bottom);
 }
 
+/** Twice the distance that lines keep from shapes. */
+const TWO_PADS = 0.375;
+
+/** Whether another shape comes that close to the box around both shapes. It then turns the choice between
+ * equally good ways, also where it is not in the way. */
+function isBesideBoth(ends: readonly VsdBox[], obstacles: readonly VsdBox[]): boolean {
+	const left = Math.min(...ends.map((box) => box.left)) - TWO_PADS;
+	const right = Math.max(...ends.map((box) => box.right)) + TWO_PADS;
+	const bottom = Math.min(...ends.map((box) => box.bottom)) - TWO_PADS;
+	const top = Math.max(...ends.map((box) => box.top)) + TWO_PADS;
+	return obstacles.some((box) => box.left < right && box.right > left && box.bottom < top && box.top > bottom);
+}
+
 function shortPointRoute(from: VsdGluedPoint, to: VsdGluedPoint): VsdRoutePoint[] | undefined {
 	const path = vsdPointRoute(from, to);
 	return path && (path.length <= 5 || !isVsdPointOutside(from) || !isVsdPointOutside(to)) ? path : undefined;
@@ -266,8 +279,10 @@ export function vsdRoute(
 		const ends = [from.at.box, to.at.box];
 		const detour = vsdPointDetour(from.at, to.at, obstacles, spacing);
 		// Past shapes that are not near, the path is the one without them. Of those with more corners `vsdPointDetour` knows more.
-		const direct = detour || !usual ? undefined
+		const past = detour || !usual ? undefined
 			: (obstacles.length && vsdPointPast(from.at, to.at, spacing)) || shortPointRoute(from.at, to.at);
+		// What `vsdPointDetour` refuses because of a shape close to both stays refused.
+		const direct = past && past.length >= 5 && isVsdPointOutside(from.at) && isVsdPointOutside(to.at) && isBesideBoth(ends, obstacles) ? undefined : past;
 		const isAlone = !!direct && !isNear([...boxesOf(direct), ...ends], obstacles);
 		const path = detour ?? direct;
 		if (path) {
