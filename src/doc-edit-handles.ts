@@ -951,7 +951,7 @@ class HeaderFooterHandle extends ContainerHandle implements DocEditableHeaderFoo
 		if (!this.empty) super.text = value;
 		else if (value !== '') this.editor.apply((src) => {
 			const add = (s: EditSource) => createHeader(s, 6 + 6 * this.#section(src) + this.#slot, this.kind === 'header' ? HEADER_STI : FOOTER_STI, value);
-			return src.structure.headersFooters.length ? add(src) : chain(src, [createHeaderStory, add]);
+			return src.ctx.extents.headers.length ? add(src) : chain(src, [createHeaderStory, add]);
 		});
 	}
 	override get paragraphs() { return this.empty ? Object.freeze([]) : super.paragraphs; }
