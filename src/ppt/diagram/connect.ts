@@ -24,6 +24,24 @@ export interface Link {
 	readonly h: number;
 	readonly rotation: number;
 	readonly points: readonly (readonly [number, number])[] | undefined;
+	/** A curve: a part of the circle that fills the frame. */
+	readonly arc?: Arc;
+}
+/** Angles are degrees, clockwise from the right. */
+export interface Arc {
+	readonly start: number;
+	readonly end: number;
+	readonly clockwise: boolean;
+	/** Height of the bar and of the head, and the angle that the head takes; for an arrow of its own shape. */
+	readonly arrow: { readonly stem: number; readonly head: number; readonly turn: number } | undefined;
+}
+/** Sizes of a curved arrow. */
+export interface Curve {
+	/** Diameter of the circle; below 0 the curve runs the other way round. */
+	readonly diameter: number;
+	readonly stem: number;
+	readonly headLength: number;
+	readonly headHeight: number;
 }
 /** Width of the frame around a line that runs straight up or across: 0.1 inch. */
 const THIN = 2.54;
@@ -75,6 +93,11 @@ export function endsOf(conn: Box): readonly [Box, Box] | undefined {
 				if (found) return found;
 			}
 		}
+		// A named shape may stand before the connector too.
+		for (const next of parent.children.slice(0, at)) {
+			const found = endIn(next, to, false);
+			if (found) return found;
+		}
 		return undefined;
 	};
 	// A name that no box has is as good as none.
@@ -103,6 +126,43 @@ export interface Ends {
 	/** The names of the places on the shapes. */
 	readonly names: readonly [string, string];
 }
+/** The circle that the middles of the shapes of a cycle lie on. */
+export function ringOf(cycle: Box, spots: ReadonlyMap<Box, Spot>): { readonly x: number; readonly y: number; readonly radius: number } | undefined {
+	const items = cycle.children.filter((item) => item.type !== 'conn' && item.type !== 'sp');
+	const centre = cycle.param('ctrShpMap', 'none') === 'fNode' ? items.shift() : undefined;
+	const middles = items.map((item) => spots.get(item)).filter((spot) => spot !== undefined).map((spot) => site(spot, 'ctr'));
+	if (centre && middles.length) {
+		const [x, y] = site(spots.get(centre)!, 'ctr');
+		return { x, y, radius: Math.hypot(middles[0]![0] - x, middles[0]![1] - y) };
+	}
+	if (middles.length < 2) return undefined;
+	const [a, b, c] = middles as [Point, Point, Point | undefined];
+	let [x, y] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+	if (c) {
+		const [bx, by, cx, cy] = [b[0] - a[0], b[1] - a[1], c[0] - a[0], c[1] - a[1]];
+		const twice = 2 * (bx * cy - by * cx);
+		if (Math.abs(twice) < near) return undefined;
+		const [bb, cc] = [bx * bx + by * by, cx * cx + cy * cy];
+		[x, y] = [a[0] + (cy * bb - by * cc) / twice, a[1] + (bx * cc - cx * bb) / twice];
+	}
+	return { x, y, radius: Math.hypot(a[0] - x, a[1] - y) };
+}
+/** Where a circle leaves the frame of a shape whose middle lies on it, on the way `side`. */
+function leaveRing({ x: cx, y: cy, radius }: { readonly x: number; readonly y: number; readonly radius: number }, spot: Spot, side: number): Point | undefined {
+	const [x, y] = site(spot, 'ctr');
+	const from = Math.atan2(y - cy, x - cx);
+	let least = Infinity;
+	for (const angle of [
+		...[spot.x, spot.x + spot.w].flatMap((edge) => { const at = Math.acos((edge - cx) / radius); return [at, -at]; }),
+		...[spot.y, spot.y + spot.h].flatMap((edge) => { const at = Math.asin((edge - cy) / radius); return [at, Math.PI - at]; }),
+	]) {
+		if (Number.isNaN(angle)) continue;
+		const way = (((angle - from) * side) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+		if (way < least) least = way;
+	}
+	if (least === Infinity) return undefined;
+	return [cx + radius * Math.cos(from + side * least), cy + radius * Math.sin(from + side * least)];
+}
 /** Where the circle through the middles of the shapes leaves one round shape and meets the next. */
 function alongRing(conn: Box, [source, target]: readonly [Box, Box], spots: ReadonlyMap<Box, Spot>): readonly [Point, Point] | undefined {
 	const middles = conn.parent!.children.filter((item) => item.type !== 'conn' && item.type !== 'sp').map((item) => spots.get(item)).filter((spot) => spot !== undefined).map((spot) => site(spot, 'ctr'));
@@ -127,6 +187,12 @@ export function endPoints(conn: Box, [source, target]: readonly [Box, Box], spot
 	const round = conn.parent?.type === 'cycle' && conn.param('dim', '2D') === '2D';
 	const around = (spot: Spot, other: Point): Point => leave({ ...spot, y: spot.y + (spot.h - spot.w) / 2, h: spot.w }, 'ellipse', other);
 	const middle = [site(from, 'ctr'), site(to, 'ctr')] as const;
+	if (isCurve(conn) && conn.parent?.type === 'cycle' && names.every(([name]) => name === 'radial')) {
+		const circle = ringOf(conn.parent, spots);
+		const way = Math.sign(Number(conn.parent.param('spanAng', '360'))) || 1;
+		const [start, end] = circle ? [source.node.shape.type === 'ellipse' ? undefined : leaveRing(circle, from, way), target.node.shape.type === 'ellipse' ? undefined : leaveRing(circle, to, -way)] : [];
+		if (start && end) return { points: [start, end], names: ['radial', 'radial'] };
+	}
 	const ring = round && names.every(([name]) => name === 'radial') ? alongRing(conn, [source, target], spots) : undefined;
 	if (ring) return { points: ring, names: ['radial', 'radial'] };
 	const choices = (spot: Spot, box: Box, list: readonly string[], other: Point): readonly Point[] =>
@@ -142,6 +208,32 @@ export function endPoints(conn: Box, [source, target]: readonly [Box, Box], spot
 	return best;
 }
 
+export const isCurve = (conn: Box): boolean => /^(long)?[cC]urve$/.test(conn.param('connRout', 'stra'));
+/** A curve between two points: a part of a circle, with or without heads. */
+export function curveOf(conn: Box, { points: [start, end] }: Ends, pads: readonly [number, number], { diameter, stem, headLength, headHeight }: Curve): Link {
+	const [dx, dy] = [end[0] - start[0], end[1] - start[1]];
+	const chord = Math.hypot(dx, dy);
+	const radius = Math.max(Math.abs(diameter) / 2, chord / 2);
+	if (chord < near || !Number.isFinite(radius)) throw new Unlaid('Layout has a curved connector without a length');
+	const long = conn.param('connRout', 'stra') === 'longCurve';
+	// The middle lies to the right of the way for a curve that runs clockwise.
+	const aside = (Math.sqrt(Math.max(0, radius * radius - (chord * chord) / 4)) / chord) * (diameter < 0 ? -1 : 1);
+	const [cx, cy] = [start[0] + dx / 2 - dy * aside, start[1] + dy / 2 + dx * aside];
+	let clockwise = diameter < 0 === long;
+	const way = clockwise ? 1 : -1;
+	const angle = ([x, y]: Point, pad: number): number => ((((Math.atan2(y - cy, x - cx) + (pad / radius) * way) * 180) / Math.PI) % 360 + 360) % 360;
+	let [from, to] = [angle(start, pads[0]), angle(end, -pads[1])];
+	let [first, last] = [conn.param('begSty', 'noArr') === 'arr', conn.param('endSty', 'arr') === 'arr'];
+	const flat = conn.param('dim', '2D') === '1D';
+	if (!flat && first && last) throw new Unlaid('Layout has curved arrows with two heads');
+	// An arrow with its head at the start is drawn as one that runs the other way.
+	if (!flat && first) [from, to, clockwise, first, last] = [to, from, !clockwise, last, first];
+	const turn = (2 * Math.asin(Math.min(1, headLength / 2 / radius)) * 180) / Math.PI;
+	const outer = flat ? radius : radius + stem / 4 + (last ? headHeight / 2 : 0);
+	const arrow = flat ? undefined : { stem: stem / 2 / outer, head: last ? (headHeight - stem / 2) / 2 / outer : 0, turn: last ? turn : 0 };
+	return { x: cx - outer, y: cy - outer, w: outer * 2, h: outer * 2, rotation: 0, points: undefined, arc: { start: from, end: to, clockwise, arrow } };
+}
+
 /** Line or arrow between two points. `pads` are cut off its ends, `thick` is its height. */
 export function linkOf(conn: Box, { points: [start, end], names: [first, last] }: Ends, pads: readonly [number, number], thick: number, bend: number | undefined): Link {
 	const route = conn.param('connRout', 'stra');
@@ -152,7 +244,6 @@ export function linkOf(conn: Box, { points: [start, end], names: [first, last] }
 		[start, end] = [cut(start, end, first, pads[0]), cut(end, start, last, pads[1])];
 	}
 	const [dx, dy] = [end[0] - start[0], end[1] - start[1]];
-	if (route === 'curve' || route === 'longCurve') throw new Unlaid('Layout has curved connectors');
 	if (route === 'bend') {
 		if (!flat) throw new Unlaid('Layout has bent arrows');
 		if (Math.abs(dx) < near) return { x: start[0] - THIN / 2, y: Math.min(start[1], end[1]), w: THIN, h: Math.abs(dy), rotation: 0, points: dy > 0 ? [[THIN / 2, 0], [THIN / 2, dy]] : [[THIN / 2, -dy], [THIN / 2, 0]] };

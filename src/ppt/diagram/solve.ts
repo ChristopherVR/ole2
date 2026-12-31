@@ -310,6 +310,15 @@ function apart(box: Box, other: Box, level: Box): number {
 	// Boxes of a list become smaller together, so that nothing changes between them.
 	return a.type === 'composite' ? a.depth + 2 : Infinity;
 }
+/** Give a node a value that its layout found, and hand it on by the constraints that refer to it. */
+export function carryOut(box: Box, type: string, value: number, budget: Budget): void {
+	box.values.set(type, value);
+	for (const { constraint, targets, source } of box.lines) {
+		if (source !== box || constraint.refType !== type || constraint.operator === 'gte' || constraint.operator === 'lte') continue;
+		budget.spend(targets.length + 1);
+		for (const target of targets) if (target !== box) target.values.set(constraint.type, value * constraint.factor);
+	}
+}
 /** Carry the constraints of one node out. */
 export function evaluateOwn(box: Box, root: Box, budget: Budget): void {
 	keepRatio(box);
@@ -317,6 +326,8 @@ export function evaluateOwn(box: Box, root: Box, budget: Budget): void {
 		const { constraint: { type, refType, factor, value: fixed, operator }, targets, source, group } = line;
 		budget.spend(targets.length + 1);
 		const own = source === box && targets[0] === box && (refType === 'w' || refType === 'h');
+		// A side that follows the other one of the same shape goes by what that is without it.
+		if (source && targets.length === 1 && targets[0] === source && operator === 'equ' && factor === 1) source.square = false;
 		const base = refType ? source && (own ? frameOf(box, refType, box) : valueOf(source, refType, box)) : fixed;
 		if (base === undefined) continue;
 		const free = refType !== undefined && FREE.has(refType) && source !== box && source!.parent !== box;

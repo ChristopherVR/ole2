@@ -6,11 +6,11 @@
  */
 
 import type { Budget } from './data.js';
-import { endPoints, endsOf, leave, linkOf, type Spot } from './connect.js';
+import { curveOf, endPoints, endsOf, isCurve, leave, linkOf, ringOf, type Spot } from './connect.js';
 import { Unlaid, type Rule } from './definition.js';
 import type { PresNode } from './expand.js';
 import { containersOf, growTree, leavesOf } from './hierarchy.js';
-import { Box, evaluate, evaluateBelow, evaluateOwn, frameOf, MM, targetsOf, uniteFonts, valueOf, zoomed } from './solve.js';
+import { Box, carryOut, evaluate, evaluateBelow, evaluateOwn, frameOf, MM, targetsOf, uniteFonts, valueOf, zoomed } from './solve.js';
 import { heightOf, textFrame, type Frame, type Paragraph } from './text-box.js';
 
 export interface Settings {
@@ -128,6 +128,13 @@ export class Arranger {
 		const conns = this.root.order.filter((box) => box.type === 'conn');
 		if (!conns.length) return;
 		const spots = new Map<Box, Spot>(spotsOf(this.root).map(({ box, ...spot }) => [box, spot]));
+		// Curves around a cycle follow the circle that its shapes are on.
+		for (const cycle of new Set(conns.filter(isCurve).map((conn) => conn.parent))) {
+			if (cycle?.type !== 'cycle') continue;
+			this.settings.budget.spend(cycle.children.length + 10);
+			const ring = ringOf(cycle, spots);
+			if (ring) carryOut(cycle, 'diam', (ring.radius * 2) / spots.get(cycle)!.scale, this.settings.budget);
+		}
 		for (const conn of conns) {
 			this.settings.budget.spend(10);
 			conn.link = undefined;
@@ -143,7 +150,12 @@ export class Arranger {
 			evaluateOwn(conn, this.root, this.settings.budget);
 			const of = (type: string, share = 0): number => (conn.values.get(type) ?? (length / scale) * share) * scale;
 			const arrow = conn.param('dim', '2D') === '2D';
-			conn.link = linkOf(conn, run, [of('begPad', arrow ? 0.22 : 0), of('endPad', arrow ? 0.25 : 0)], this.#thickness(conn, points) * scale, conn.values.has('bendDist') ? of('bendDist') * (conn.parent?.spread ?? 1) : undefined);
+			const pads = [of('begPad', arrow ? 0.22 : 0), of('endPad', arrow ? 0.25 : 0)] as const;
+			if (isCurve(conn)) {
+				const size = (type: string, share: number): number => (conn.values.get(type) ?? (valueOf(conn, 'h', conn) ?? 0) * share) * scale;
+				if (!conn.values.has('diam')) throw new Unlaid('Layout has a curved connector without a diameter');
+				conn.link = curveOf(conn, run, pads, { diameter: of('diam'), stem: size('stemThick', 0.6), headLength: size('wArH', 0.5), headHeight: size('hArH', 1) });
+			} else conn.link = linkOf(conn, run, pads, this.#thickness(conn, points) * scale, conn.values.has('bendDist') ? of('bendDist') * (conn.parent?.spread ?? 1) : undefined);
 			for (const text of conn.children) {
 				text.w = conn.link.w / scale;
 				text.h = conn.link.h / scale;
@@ -617,9 +629,12 @@ export class Arranger {
 			// Boxes that turn with the circle and would reach its middle stand side by side.
 			return along && wanted < 0 && items.some((next) => found < Math.min(next.w, next.h) / 2) ? radiusWith(0) : found;
 		};
+		// A diameter that a node around the circle gives it is the least one.
+		const given = valueOf(box, 'diam') ?? 0;
+		const wide = box.owners.get('diam') !== box && Number.isFinite(given) && given > 0 ? given : 0;
 		const radiusWith = (between: number): number => {
 			const inner = this.#space(box, 'sp');
-			let most = 0;
+			let most = wide / 2;
 			items.forEach((next, i) => {
 				const [dx, dy] = [Math.sin(angles[i]!), -Math.cos(angles[i]!)];
 				if (middle) most = Math.max(most, reach(middle, dx, dy) + inner + reach(next, -dx, -dy));
@@ -656,7 +671,7 @@ export class Arranger {
 			return w <= box.w + near && h <= box.h + near;
 		};
 		let long = close;
-		if (close > near && inside(close)) {
+		if (!wide && close > near && inside(close)) {
 			while (long < close * MAX_SPREAD && inside(long * 2)) long *= 2;
 			for (let step = long / 2; step > close / 1000; step /= 2) if (inside(long + step)) long += step;
 		}
@@ -669,6 +684,13 @@ export class Arranger {
 		}
 		box.extent = { x, y, w: frame.w, h: frame.h };
 		return good;
+	}
+	/** Whether a box is the whole graphic: the outermost one, or one that fills it. */
+	#isWhole(box: Box): boolean {
+		for (let item = box; item.parent; item = item.parent) {
+			if (item.parent.type !== 'composite' || Math.abs(item.w - this.width) > near || Math.abs(item.h - this.height) > near) return false;
+		}
+		return true;
 	}
 	#composite(box: Box, scale: number, turn = 0): boolean {
 		let good = true;
@@ -700,7 +722,7 @@ export class Arranger {
 				extent = around(box.children)!;
 			}
 		}
-		if (!box.parent && turn < 4) {
+		if (turn < 4 && this.#isWhole(box)) {
 			// What stands out of the graphic is made smaller in that direction only.
 			const [x, y] = [this.width / extent.w, this.height / extent.h];
 			if (x < 0.999 || y < 0.999) {

@@ -13,6 +13,7 @@ import { readVariables, Unlaid, type LayoutDefinition } from './definition.js';
 import { drawnShapes, type DrawnShape } from './drawn.js';
 import { expand, type PresNode } from './expand.js';
 import { Looks, type Look } from './look.js';
+import type { Arc } from './connect.js';
 import { Box, valueOf } from './solve.js';
 import { bulletIndent, textFrame, type Paragraph } from './text-box.js';
 
@@ -228,6 +229,26 @@ function arrowheads(box: Box, line: XmlElement): XmlElement {
 }
 /** Adjustments that are angles: degrees in a layout definition. */
 const ANGLES: Readonly<Record<string, readonly number[]>> = { blockArc: [1, 2], pie: [1, 2], arc: [1, 2], chord: [1, 2], circularArrow: [2, 3, 4], leftCircularArrow: [2, 3, 4], leftRightCircularArrow: [2, 3, 4] };
+/** Part of a circle: a line with a path of its own, or one of the bent arrows. */
+function curve({ start, end, clockwise, arrow }: Arc, size: number, preset: (name: string, values: readonly (readonly [string, number])[]) => XmlElement): XmlElement {
+	const round = (angle: number): number => ((angle % 360) + 360) % 360;
+	if (!arrow) {
+		const radius = size / 2;
+		const angle = (start * Math.PI) / 180;
+		const swing = clockwise ? round(end - start) : -round(start - end);
+		return element('a:custGeom', {}, [
+			element('a:avLst'), element('a:gdLst'), element('a:ahLst'), element('a:cxnLst'), element('a:rect', { l: 0, t: 0, r: 0, b: 0 }),
+			element('a:pathLst', {}, [element('a:path', {}, [
+				element('a:moveTo', {}, [element('a:pt', { x: emu(radius + radius * Math.cos(angle)), y: emu(radius + radius * Math.sin(angle)) })]),
+				element('a:arcTo', { wR: length(radius), hR: length(radius), stAng: whole(start * 60000), swAng: whole(swing * 60000) }),
+			])]),
+		]);
+	}
+	const share = 100000;
+	if (!arrow.head) return preset('blockArc', [['adj1', round(clockwise ? start : end) * 60000], ['adj2', round(clockwise ? end : start) * 60000], ['adj3', arrow.stem * share]]);
+	const tip = clockwise ? end - arrow.turn : end + arrow.turn;
+	return preset(clockwise ? 'circularArrow' : 'leftCircularArrow', [['adj1', arrow.stem * share], ['adj2', arrow.turn * 60000], ['adj3', round(tip) * 60000], ['adj4', round(start) * 60000], ['adj5', arrow.head * share]]);
+}
 const ARROWS: ReadonlySet<string> = new Set(['upArrow', 'downArrow', 'leftArrow', 'rightArrow']);
 /** Shapes whose first adjustment has no number. */
 const SINGLE: ReadonlySet<string> = new Set(['roundRect', 'round1Rect', 'snip1Rect', 'homePlate', 'chevron', 'parallelogram', 'triangle', 'trapezoid', 'donut', 'teardrop', 'plus', 'hexagon', 'octagon', 'cube', 'can', 'bevel', 'foldedCorner', 'plaque', 'smileyFace', 'sun', 'moon', 'noSmoking', 'bracketPair', 'bracePair', 'leftBracket', 'rightBracket', 'diagStripe']);
@@ -244,6 +265,7 @@ function geometry({ box, h }: DrawnShape): XmlElement {
 			element('a:pathLst', {}, [element('a:path', {}, [element('a:moveTo', {}, [point(first!)]), ...rest.map((next) => element('a:lnTo', {}, [point(next)]))])]),
 		]);
 	}
+	if (link?.arc) return curve(link.arc, link.w, preset);
 	if (shape.type === 'conn') {
 		const [first, last] = heads(box);
 		if (!first && !last) return preset('rect');

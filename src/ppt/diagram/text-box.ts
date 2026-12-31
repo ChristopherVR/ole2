@@ -62,6 +62,10 @@ export function textFrame(type: string, w: number, h: number, given: Given): Fra
 			const [side, end] = [(w * (1 - body)) / 2, head * body];
 			return type === 'downArrow' ? inset(side, 0, side, end) : inset(side, end, side, 0);
 		}
+		case 'upArrowCallout':
+			return inset(0, h * (1 - adjust(4, 0.64977, 1)), 0, 0);
+		case 'downArrowCallout':
+			return inset(0, 0, 0, h * (1 - adjust(4, 0.64977, 1)));
 		case 'triangle': {
 			const top = adjust(1, 0.5, 1);
 			return { x: (w * top) / 2, y: h / 2, w: w / 2, h: h / 2 };
