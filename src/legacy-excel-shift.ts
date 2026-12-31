@@ -20,6 +20,8 @@ export interface ShiftStep {
 	cells: Cut;
 	/** For formulas, names, validations and conditional formats, which Excel lets grow with the last row. */
 	references: Cut;
+	/** The last row of a query, which stays with its rules although the cells below it move, and where it is after them. */
+	refilled?: { row: number; next: number };
 	/** Rows of a list whose size changes: what refers to all of them still does afterwards. */
 	whole?: WholeRows;
 }

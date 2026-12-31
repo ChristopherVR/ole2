@@ -66,10 +66,10 @@ function moves({ range, lines, columns, added, style, list }: QueryGrowth, cells
 	if (count > 0) {
 		// References to the last row follow it, so that a sum over all rows still covers them.
 		const edge = { at: lastRow, count };
-		steps.push({ axis: 'row', lane, cells: { at: lastRow + 1, count }, references: edge });
+		steps.push({ axis: 'row', lane, cells: { at: lastRow + 1, count }, references: edge, refilled: { row: lastRow, next: lastRow + count } });
 	} else if (count < 0) {
 		const cut = { at: lastRow + count + 1, count };
-		steps.push({ axis: 'row', lane, cells: cut, references: { at: Math.max(firstRow + 1, lastRow + count), count } });
+		steps.push({ axis: 'row', lane, cells: cut, references: { at: Math.max(firstRow + 1, lastRow + count), count }, refilled: { row: lastRow, next: lastRow + count } });
 	}
 	return steps;
 }

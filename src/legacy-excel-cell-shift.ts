@@ -17,7 +17,8 @@ import { formulaSpans, ptgTokens, visitFormulas, type PtgToken } from './legacy-
 import { boundSheetName } from './legacy-excel-reference-tables.js';
 import { removeObject } from './legacy-excel-shape-edit.js';
 import { alongOf, inLane, isCut, joinRanges, MAX_INDEX, moveCell, movePieces, moveReference, moveWith, slide, type ShiftStep } from './legacy-excel-shift.js';
-import { readRefs, refsBytes, RULE_RECORDS, shiftRules } from './legacy-excel-shift-rules.js';
+import { refillRules } from './legacy-excel-query-rules.js';
+import { readRefs, refsBytes, resizeRules, RULE_RECORDS, shiftRules } from './legacy-excel-shift-rules.js';
 import { ByteWriter, rec, refuse, viewOf, type XlsRec } from './legacy-excel-stream-model.js';
 import type { XlsWorkbookEditor } from './legacy-excel-workbook-editor.js';
 import type { XlsCell, XlsRange, XlsSheet, XlsWorkbook } from './legacy-excel-workbook-types.js';
@@ -75,6 +76,7 @@ export function shiftCells(editor: XlsWorkbookEditor, workbook: XlsWorkbook, tab
 		if (!step.whole) return;
 		unshare(editor, tab);
 		shiftFormulas(editor, tab, step);
+		resizeRules(step, editor.sheet(tab).records);
 		editor.recalculate();
 		return;
 	}
@@ -92,7 +94,11 @@ export function shiftCells(editor: XlsWorkbookEditor, workbook: XlsWorkbook, tab
 
 	unshare(editor, tab);
 	shiftFormulas(editor, tab, step);
+	const { refilled } = step;
+	const refill = (): void => refilled && refillRules(records, refilled.next, refilled.row, step.lane);
+	if (step.cells.count < 0) refill();
 	shiftRules(step, records);
+	if (step.cells.count > 0) refill();
 	moveMerges(editor, tab, step);
 	removeObjects(editor, tab, step);
 	moveObjects(editor, tab, step);

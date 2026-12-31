@@ -37,8 +37,15 @@ const cornersOf = (base: number, at: number): Corner[] =>
 			? [{ rowAt: at + 1, colAt: at + 5 }, { rowAt: at + 3, colAt: at + 7 }]
 			: [];
 
-/** The formulas in `data` for a cell that goes from one place to another. */
-function retarget(step: ShiftStep, record: XlsRec, from: XlsRange, to: XlsRange): Uint8Array {
+/** The column of a relative reference to the left, counted from the end. */
+const isLeft = (flags: number): boolean => (flags & RELATIVE_COL) !== 0 && (flags & 0xff) > MAX_INDEX.col >> 1;
+
+/**
+ * The formulas of a rule for a cell that goes from one place to another. Excel does not divide a
+ * rule for a relative reference to a column further left: `lead`, the first cell of those that
+ * stay together, decides for all of them. With `together` it does so for every reference.
+ */
+function retarget(step: ShiftStep, record: XlsRec, tile: XlsRange, target: XlsRange, lead: XlsRange, together = false): Uint8Array {
 	const data = record.data.slice();
 	for (const { start, length } of formulaSpans(record)) {
 		const rgce = data.subarray(start, start + length);
@@ -47,6 +54,9 @@ function retarget(step: ShiftStep, record: XlsRec, from: XlsRange, to: XlsRange)
 			if (base === 0x26 || base === 0x3a || base === 0x3b) refuse('rule-formula-not-supported');
 			const corners = cornersOf(base, at);
 			if (!corners.length) continue;
+			const left = together || base >= 0x2c && corners.some(({ colAt }) => isLeft(view.getUint16(colAt, true)));
+			const from = left ? lead : tile;
+			const to = left ? { ...lead, firstRow: lead.firstRow + target.firstRow - tile.firstRow, firstCol: lead.firstCol + target.firstCol - tile.firstCol } : target;
 			const cells = corners.map(({ rowAt, colAt }) => {
 				const flags = view.getUint16(colAt, true);
 				const [row, col] = [view.getUint16(rowAt, true), flags & 0xff];
@@ -94,6 +104,7 @@ function breaks(step: ShiftStep, records: readonly XlsRec[]): { along: Set<numbe
 					const flags = view.getUint16(colAt, true);
 					const row = flags & RELATIVE_ROW ? view.getUint16(rowAt, true) : undefined;
 					const col = flags & RELATIVE_COL ? flags & 0xff : undefined;
+					if (isLeft(flags)) continue;
 					const [down, side] = axis === 'row' ? [row, col] : [col, row];
 					const wrap = (value: number, size: number): number => ((value % size) + size) % size;
 					if (down !== undefined)
@@ -104,6 +115,14 @@ function breaks(step: ShiftStep, records: readonly XlsRec[]): { along: Set<numbe
 		}
 	return { along, across };
 }
+
+/** Whether a rule has a relative reference to its own column or one further right. */
+const looksRight = (record: XlsRec): boolean =>
+	formulaSpans(record).some(({ start, length }) => {
+		const rgce = record.data.subarray(start, start + length);
+		const view = viewOf(rgce);
+		return ptgTokens(rgce).some(({ at, base }) => base >= 0x2c && cornersOf(base, at).some(({ colAt }) => (view.getUint16(colAt, true) & RELATIVE_COL) !== 0 && !isLeft(view.getUint16(colAt, true))));
+	});
 
 /** `[first, last]` divided before each of the places. */
 function divide([first, last]: readonly [number, number], places: ReadonlySet<number>): [number, number][] {
@@ -117,44 +136,42 @@ interface Part {
 	data: Uint8Array[];
 }
 
-/** Whether a range has cells in the lane. Excel divides no others. */
-function reaches(step: ShiftStep, range: XlsRange): boolean {
-	const [first, last] = acrossOf(step.axis, range);
-	return last >= step.lane[0] && first <= step.lane[1];
-}
-
 /** The rules that one rule becomes; none when its cells were deleted. */
 function partsOf(step: ShiftStep, ranges: readonly XlsRange[], records: readonly XlsRec[]): Part[] {
+	const fixed = records.some(({ op }) => op !== DV) && records.every((record) => !looksRight(record));
 	const { along, across } = breaks(step, records);
 	const parts = new Map<string, Part>();
 	let count = 0;
-	// Excel looks only at the first cell of a rule whose cells stay.
-	const [first] = ranges;
-	if (first && !ranges.some((range) => reaches(step, range)))
-		return [{ ranges: [...ranges], data: records.map((record) => retarget(step, record, first, first)) }];
-	const add = (tile: XlsRange, next: XlsRange, area = next): void => {
+	const add = (tile: XlsRange, next: XlsRange, lead: XlsRange, area = next, together = false): void => {
 		if (++count > MAX_PARTS) refuse('rule-limit');
-		const data = records.map((record) => retarget(step, record, tile, next));
+		const data = records.map((record) => retarget(step, record, tile, next, lead, together));
 		const key = data.map((bytes) => bytes.join()).join(';');
 		const part = parts.get(key);
 		if (part) part.ranges.push(area);
 		else parts.set(key, { ranges: [area], data });
 	};
 	const { axis, references: cut } = step;
+	const moved = cut.at + Math.max(0, -cut.count);
 	for (const range of ranges) {
-		if (!reaches(step, range)) {
-			add(range, range);
-			continue;
-		}
 		const [from, to] = alongOf(axis, range);
-		for (const across1 of divide(acrossOf(axis, range), across))
+		const [left, right] = acrossOf(axis, range);
+		const piece = (tile: XlsRange): XlsRange => {
+			const inside = inLane(step, tile);
+			if (cut.count >= 0) return inside && alongOf(axis, tile)[0] >= moved ? rangeOf(axis, [Math.max(from, moved), to], [Math.max(left, step.lane[0]), right]) : range;
+			if (right < step.lane[0] || left > step.lane[1]) return range;
+			const at = ([first]: readonly [number, number], start: number, places: number[]): number => Math.max(start, ...places.filter((place) => place <= first));
+			return rangeOf(axis, [at(alongOf(axis, tile), from, [cut.at, moved]), to], [at(acrossOf(axis, tile), left, [step.lane[0], step.lane[1] + 1]), right]);
+		};
+		for (const across1 of divide([left, right], across))
 			for (const along1 of divide([from, to], along)) {
 				const tile = rangeOf(axis, along1, across1);
 				const next = moveWith(step, tile, cut);
-				if (next) add(tile, next);
+				// A single cell beside the last row of a query keeps what it looks at, if the rule ends there.
+				const beside = fixed && step.refilled !== undefined && cut.count > 0 && to === cut.at && along1[0] === to && !inLane(step, tile) && right >= step.lane[0] && left <= step.lane[1] && left >= step.lane[0] - 1 && right <= step.lane[1] + 1;
+				if (next) add(tile, next, beside ? range : piece(tile), next, beside);
 				// New cells get the rule of the cells before them.
 				if (cut.count > 0 && along1[1] === cut.at - 1 && inLane(step, tile))
-					add(tile, tile, rangeOf(axis, [cut.at, Math.min(MAX_INDEX[axis], cut.at + cut.count - 1)], across1));
+					add(tile, tile, range, rangeOf(axis, [cut.at, Math.min(MAX_INDEX[axis], cut.at + cut.count - 1)], across1));
 			}
 	}
 	const out = [...parts.values()];
@@ -245,6 +262,69 @@ function headerFor(header: XlsRec, ranges: readonly XlsRange[], id: number): Xls
 	return rec(header.op, new ByteWriter().bytes(data).u16(ranges.length).bytes(refsBytes(ranges)).done());
 }
 
+/** The conditional formats of a sheet with the cells they are for. */
+export function rangesOf(records: readonly XlsRec[]): { record: XlsRec; ranges: XlsRange[] }[] {
+	return records.filter(({ op }) => op === CONDFMT || op === CONDFMT12).map((record) => {
+		const at = idAt(record.op);
+		if (record.data.length < at + 12) refuse('malformed-records');
+		return { record, ranges: readRefs(record.data, at + 12, viewOf(record.data).getUint16(at + 10, true)) };
+	});
+}
+
+/** The formulas of a rule for cells whose first one is given. Excel makes an error of a reference that would be above or left of the sheet there. */
+function onSheet(record: XlsRec, { firstRow, firstCol }: XlsRange): Uint8Array {
+	const data = record.data.slice();
+	for (const { start, length } of formulaSpans(record)) {
+		const rgce = data.subarray(start, start + length);
+		const view = viewOf(rgce);
+		for (const { at, ptg, base } of ptgTokens(rgce)) {
+			if (base !== 0x2c && base !== 0x2d) continue;
+			const off = cornersOf(base, at).some(({ rowAt, colAt }) => {
+				const flags = view.getUint16(colAt, true);
+				const row = view.getUint16(rowAt, true);
+				return (flags & RELATIVE_ROW && row > MAX_INDEX.row >> 1 && firstRow + row <= MAX_INDEX.row) || (isLeft(flags) && firstCol + (flags & 0xff) <= MAX_INDEX.col);
+			});
+			if (off) view.setUint8(at, (ptg & 0x60) | (base === 0x2c ? 0x0a : 0x0b));
+		}
+	}
+	return data;
+}
+
+const extensionsOf = (records: readonly XlsRec[], id: number): XlsRec[] => records.filter(({ op, data }) => op === CFEX && data.length >= 18 && viewOf(data).getUint16(16, true) === id);
+
+/** What a conditional format does, apart from where. */
+export function ruleContent(records: readonly XlsRec[], header: XlsRec): string {
+	const id = idOf(header);
+	const extensions = header.op === CONDFMT ? extensionsOf(records, id) : [];
+	if (extensions.some(({ data }) => viewOf(data).getUint32(12, true) !== 0)) return `id ${id}`;
+	// Without the area, the number of the group and the priority.
+	const parts = extensions.map(({ data }) => `${data.subarray(18, 22).join()};${data.subarray(24).join()}`);
+	for (let i = records.indexOf(header) + 1; [CF, CF12].includes(records[i]?.op ?? 0); i++) parts.push(records[i]!.op === CF ? records[i]!.data.join() : `id ${id}`);
+	return parts.join(';');
+}
+
+/** Use a conditional format for other cells; without any it is removed. */
+export function writeRanges(records: XlsRec[], header: XlsRec, ranges: readonly XlsRange[]): void {
+	if (ranges.length > MAX_RANGES) refuse('rule-limit');
+	const id = idOf(header);
+	const start = records.indexOf(header);
+	let end = start + 1;
+	while ([CF, CF12].includes(records[end]?.op ?? 0)) end++;
+	const extensions = header.op === CONDFMT ? extensionsOf(records, id) : [];
+	const withArea = (record: XlsRec): XlsRec => {
+		const data = RULE_RECORDS.has(record.op) ? onSheet(record, bounds(ranges)) : record.data.slice();
+		if (record.op !== CF) writeRef(viewOf(data), 4, bounds(ranges));
+		return rec(record.op, data);
+	};
+	for (const extension of extensions) {
+		const at = records.indexOf(extension);
+		const parts = viewOf(extension.data).getUint32(12, true) !== 0 && records[at + 1]?.op === CF12 ? 2 : 1;
+		records.splice(at, parts, ...(ranges.length ? records.slice(at, at + parts).map(withArea) : []));
+	}
+	const own = records.slice(start + 1, end).map((record) => (ranges.length ? withArea(record) : record));
+	records.splice(start, end - start, ...(ranges.length ? [headerFor(header, ranges, id), ...own] : []));
+}
+
 function shiftFormats(step: ShiftStep, records: XlsRec[]): void {
 	const headers = records.filter(({ op }) => op === CONDFMT || op === CONDFMT12);
 	if (!headers.length) return;
@@ -292,3 +372,23 @@ export function shiftRules(step: ShiftStep, records: XlsRec[]): void {
 	shiftFormats(step, records);
 }
 
+/**
+ * Rules for all rows of a list still are after its size changed without a move of cells. References
+ * to all rows follow in conditional formats; Excel leaves those of validations alone.
+ */
+export function resizeRules(step: ShiftStep, records: XlsRec[]): void {
+	const { whole } = step;
+	if (!whole) return;
+	const resized = (ranges: readonly XlsRange[]): XlsRange[] => joinRanges(ranges.map((range) => moveReference(step, range) ?? range));
+	for (const { record, ranges } of rangesOf(records)) writeRanges(records, record, resized(ranges));
+	records.forEach((record, i) => {
+		if (record.op !== DV) return;
+		const at = validationRanges(record);
+		const ranges = resized(readRefs(record.data, at + 2, viewOf(record.data).getUint16(at, true)));
+		records[i] = rec(DV, new ByteWriter().bytes(record.data.subarray(0, at)).u16(ranges.length).bytes(refsBytes(ranges)).done());
+	});
+	const cell = { firstRow: 0, lastRow: 0, firstCol: 0, lastCol: 0 };
+	records.forEach((record, i) => {
+		if (record.op !== DV && RULE_RECORDS.has(record.op)) records[i] = rec(record.op, retarget(step, record, cell, cell, cell));
+	});
+}

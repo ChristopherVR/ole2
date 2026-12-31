@@ -688,7 +688,7 @@ export class XlsDocument extends Ole2DocumentBase {
  editQueries(sheetIndex: number, run: (queries: QueryEditor) => void): void { this.#exclusive(() => this.#changeQueries(sheetIndex, run)); }
  #changeQueries(sheetIndex: number, run: (queries: QueryEditor) => void): void {
   let queries: QueryEditor | undefined;
-  this.#edit({ parts: { sheet: sheetIndex, keys: ['queryTables', 'queries', 'hyperlinks', 'lists', 'rows', 'unsupported'] }, names: true, cells: (s, r, c) => s === sheetIndex && (queries?.touched.has(`${r},${c}`) ?? false) }, true, editor => {
+  this.#edit({ parts: { sheet: sheetIndex, keys: ['queryTables', 'queries', 'hyperlinks', 'lists', 'rows', 'conditionalFormats', 'unsupported'] }, names: true, cells: (s, r, c) => s === sheetIndex && (queries?.touched.has(`${r},${c}`) ?? false) }, true, editor => {
    queries = new QueryEditor(editor, this.#model, sheetIndex);
    run(queries);
   });
