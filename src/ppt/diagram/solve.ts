@@ -387,7 +387,7 @@ export function evaluateOwn(box: Box, root: Box, budget: Budget): void {
 			if (target === root && (type === 'w' || type === 'h')) continue;
 			if (operator === 'equ') {
 				if (!isFont(type)) target.groups.set(type, group);
-				if (source === target && refType !== type && 'wh'.includes(type) && 'wh'.includes(refType ?? '-') && factor === 1) target.square = true;
+				if (source === target && refType !== type && 'wh'.includes(type) && 'wh'.includes(refType ?? '-') && factor === 1) target.square = !target.node.algorithm.params.has('ar');
 			}
 			// Nothing changes no value that is there.
 			if (!refType && !fixed && operator !== 'lte' && operator !== 'gte' && !type.endsWith('Marg') && (operator === 'equ' || isFont(type) || (target === box && target.values.has(type)))) continue;
