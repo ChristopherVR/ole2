@@ -116,7 +116,7 @@ describe('shapes that stand in a text', () => {
 		box.text!.insertShape(0, inner);
 		expect(() => inner.text!.insertShape(0, shape)).toThrow(UnsupportedOle2EditError);
 		expect(() => box.text!.insertShape(0, inner)).toThrow(UnsupportedOle2EditError);
-		expect(() => box.measureText(() => ({ width: 5, lineHeight: 12 }))).toThrow(/not measured/u);
+		expect(() => box.measureText(() => ({ width: 5, lineHeight: 12 }))).toThrow(/descent/u);
 	});
 	it('reports a damaged list', () => {
 		const session = new PubSession(bytes);

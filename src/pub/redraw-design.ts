@@ -7,9 +7,9 @@
  * @module pub/redraw-design
  */
 
+import { inkOf, linkMixed } from './design-colors.js';
 import { DESIGNS, type DesignLayouts, type DesignRow } from './design-layouts.js';
 import { readDesignObject, setDesignObject, setDesignPart } from './design-objects.js';
-import type { PptColor } from '../ppt/edit/text-format.js';
 import { deleteShape, group, moveToGroup } from './edit-shapes.js';
 import { isSideways } from './geometry.js';
 import type { PubFillChange, PubPage, PubRect, PubShape } from './model.js';
@@ -44,46 +44,78 @@ function around(frames: readonly PubRect[]): PubRect | undefined {
 	const [x, y] = [Math.min(...frames.map((frame) => frame.x)), Math.min(...frames.map((frame) => frame.y))];
 	return { x, y, width: Math.max(...frames.map((frame) => frame.x + frame.width)) - x, height: Math.max(...frames.map((frame) => frame.y + frame.height)) - y };
 }
-const inkOf = (color: number | string): PptColor => (typeof color === 'number' ? { scheme: color } : { rgb: color });
-
-function draw(page: PubPage, row: Row, frame: PubRect, scale: number): PubShape {
-	if (row.form === 'line') return page.addLine({ x: frame.x, y: frame.y }, { x: frame.x + frame.width, y: frame.y + frame.height });
-	if (row.form !== 'text') return page.addShape(row.form, frame);
-	const shape = page.addTextBox(frame, row.look.text!.sample);
-	dress(shape, row, scale);
+function draw(session: PubSession, page: PubPage, row: Row, frame: PubRect, scale: number): PubShape {
+	if (row.form === 'line') {
+		const line = page.addLine({ x: frame.x, y: frame.y }, { x: frame.x + frame.width, y: frame.y + frame.height });
+		line.wrap = 'none';
+		return line;
+	}
+	const [isText, isPicture] = [row.form === 'text', row.form === 'picture'];
+	// The picture of a new object is an empty place: the ones of the gallery are not ours.
+	const shape = isText ? page.addTextBox(frame, row.look.text!.sample) : page.addShape(isPicture ? 'rectangle' : row.form, frame);
+	shape.wrap = row.look.wrap ?? (isText || isPicture ? 'square' : 'through');
+	if (!isText) return shape;
+	dress(session, shape, row, scale);
 	return shape;
 }
-function dress(shape: PubShape, { form, look }: Row, scale: number): void {
-	if (form !== 'line') shape.setFill(look.fill === undefined ? { visible: false } : { visible: true, type: 'solid', color: inkOf(look.fill) });
-	if (!shape.borderArt) shape.setLine(look.line ? { visible: true, widthPoints: look.line[0], color: inkOf(look.line[1]) } : { visible: false });
+/** What the letters of a design are unless it says otherwise. */
+const LETTERS = { bold: false, italic: false, allCaps: false, smallCaps: false, color: { scheme: 0 }, trackingPercent: 100, kerningPoints: 0 } as const;
+const LINES = { alignment: 'left', spaceBeforePoints: null, spaceAfterPoints: null, lineSpacing: null, firstLineIndentPoints: null, leftIndentPoints: null, list: null, tabs: null } as const;
+function fillOf(session: PubSession, { fill, gradient }: Row['look']): PubFillChange {
+	if (gradient) {
+		const [angle, ...stops] = gradient;
+		return { visible: true, gradient: { shape: 'linear', angle, stops: stops.map(([position, color]) => ({ position, color: inkOf(session, color) })) } };
+	}
+	return fill === undefined ? { visible: false } : { visible: true, type: 'solid', color: inkOf(session, fill) };
+}
+function dress(session: PubSession, shape: PubShape, { form, look }: Row, scale: number, keepLine = false): void {
+	if (form !== 'line') shape.setFill(fillOf(session, look));
+	const ownLine = keepLine || shape.borderArt !== undefined;
+	if (!ownLine) shape.setLine(look.line ? { visible: true, widthPoints: look.line[0], color: inkOf(session, look.line[1]) } : { visible: false });
+	const [first, last] = look.gradient?.length === 3 ? [look.gradient[1][1], look.gradient[2][1]] : [look.fill, undefined];
+	linkMixed(session, shape.id, { fill: first, back: last, ...(ownLine ? {} : { line: look.line?.[1] }) });
 	if (look.adjust) shape.setAdjustments(look.adjust);
-	if (look.flip !== undefined) shape.flipVertical = look.flip;
+	shape.flipVertical = look.flip ?? false;
+	shape.flipHorizontal = look.mirror ?? false;
 	if (!look.text || !shape.text) return;
-	const { font, align = 'left', margins, fit = 'bestFit' } = look.text;
+	const { font, align = 'left', margins, fit = 'bestFit', paragraph, rest, anchor = 'top', vertical = false } = look.text;
 	const [left, top, right, bottom] = margins;
 	shape.setMargins({ left, top, right, bottom });
 	shape.textFit = fit;
+	shape.verticalAlignment = anchor;
+	shape.verticalText = vertical;
 	const size = Math.max(1, Math.round((font.fontSizePoints ?? 10) * scale * 10) / 10);
-	shape.text.format({ bold: false, italic: false, allCaps: false, smallCaps: false, color: { scheme: 0 }, trackingPercent: 100, kerningPoints: 0, ...font, fontSizePoints: size });
-	shape.text.formatParagraphs({ alignment: align });
+	shape.text.format({ ...LETTERS, ...font, fontSizePoints: size });
+	shape.text.formatParagraphs({ ...LINES, alignment: align, ...paragraph });
+	const next = shape.text.text.indexOf('\r') + 1;
+	if (!rest || !next) return;
+	const range = { start: next, end: shape.text.text.length };
+	shape.text.format({ ...LETTERS, ...rest.font }, range);
+	shape.text.formatParagraphs({ ...LINES, ...rest.paragraph }, range);
 }
 
 const groundOf = ({ white }: DesignLayouts, design: number): PubFillChange => (white?.includes(design) ? { visible: true, type: 'solid', color: { rgb: 'FFFFFF' } } : { visible: false });
 function layoutsOf(wizardId: number, design: number): DesignLayouts {
 	const layouts = DESIGNS.get(wizardId) ?? refusePub(`The designs of wizard ${wizardId} are not known`);
 	if (!Number.isInteger(design) || design < 1 || design > layouts.designs.length) refusePub(`This object has designs 1 to ${layouts.designs.length}`);
+	if (!layouts.designs[design - 1]) refusePub(`Design ${design} is not part of this library: it has pictures or drawings of the Design Gallery, or Publisher's automation does not make it`);
 	return layouts;
 }
-const optionsFor = ({ option, values }: DesignLayouts, design: number, old: readonly { readonly id: number; readonly value: number }[]): { id: number; value: number }[] => {
-	const value = values[design - 1];
-	return [...old.filter((item) => item.id !== option), ...(value === undefined ? [] : [{ id: option, value }])];
+type Options = readonly { readonly id: number; readonly value: number }[];
+/** Options that tell the designs of an object apart; the others are the choice of the user. */
+const tellingIds = ({ options }: DesignLayouts): Set<number> => new Set(options.flatMap((list) => list.map(([id]) => id)));
+const optionsFor = (layouts: DesignLayouts, design: number, old: Options): { id: number; value: number }[] => {
+	const ids = tellingIds(layouts);
+	return [...old.filter((item) => !ids.has(item.id)), ...layouts.options[design - 1]!.map(([id, value]) => ({ id, value }))].sort((a, b) => a.id - b.id);
 };
 /** Number of the design that the options name; undefined for a wizard that is not known. */
 export function designOf(session: PubSession, handle: number): number | undefined {
 	const object = readDesignObject(session, handle);
 	const layouts = object && DESIGNS.get(object.wizardId);
-	const value = layouts && object.options.find((item) => item.id === layouts.option)?.value;
-	const index = layouts ? layouts.values.indexOf(value) : -1;
+	if (!layouts) return undefined;
+	const ids = tellingIds(layouts);
+	const own = object.options.filter((item) => ids.has(item.id));
+	const index = layouts.options.findIndex((list) => list.length === own.length && list.every(([id, value]) => own.some((item) => item.id === id && item.value === value)));
 	return index < 0 ? undefined : index + 1;
 }
 
@@ -95,9 +127,12 @@ export function redrawDesign(session: PubSession, page: PubPage, shape: PubShape
 	const parts = shape.children.map((child) => ({ child, part: child.designPart }));
 	const ground = around(parts.flatMap(({ child, part }) => (part && child.frame && !child.rotationDegrees ? [child.frame] : []))) ?? shape.frame ?? refusePub('The group has no position');
 	const now = designOf(session, shape.id);
-	const before = new Set((now === undefined ? [] : layouts.designs[now - 1]!).map(rowOf).map(({ tag }) => tag));
+	const old = ((now === undefined ? undefined : layouts.designs[now - 1]) ?? []).map(rowOf);
+	const before = new Set(old.map(({ tag }) => tag));
+	/** Both designs draw the line of the part alike, so a border the user chose stays. */
+	const sameLine = (row: Row): boolean => old.some(({ tag, instance, look }) => tag === row.tag && instance === row.instance && look.line !== undefined && JSON.stringify(look.line) === JSON.stringify(row.look.line));
 	const size = layouts.sizes[design - 1]!;
-	const scale = Math.min(ground.width / size[0], ground.height / size[1]);
+	const scale = layouts.lettersStay ? 1 : Math.min(ground.width / size[0], ground.height / size[1]);
 	const behind = parts.find(({ part }) => part?.tag === GROUND)?.child;
 	behind?.setFrame(ground);
 	behind?.setFill(groundOf(layouts, design));
@@ -113,11 +148,11 @@ export function redrawDesign(session: PubSession, page: PubPage, shape: PubShape
 		} else if (found && (row.form === 'line' || row.form === 'text' || found.presetType === row.form)) {
 			found.rotationDegrees = 0;
 			found.setFrame(place);
-			dress(found, row, scale);
+			dress(session, found, row, scale, sameLine(row));
 			if (measure && row.look.text && found.text?.text) found.fitText(measure);
 		} else {
-			found = draw(page, row, place, scale);
-			if (row.form !== 'text') dress(found, row, scale);
+			found = draw(session, page, row, place, scale);
+			if (row.form !== 'text') dress(session, found, row, scale);
 			moveToGroup(session, found.id, shape.id);
 			setDesignPart(session, found.id, { tag: row.tag, instance: row.instance });
 		}
@@ -137,19 +172,20 @@ export function redrawDesign(session: PubSession, page: PubPage, shape: PubShape
 export function addDesign(session: PubSession, page: PubPage, wizardId: number, design: number, frame: PubRect): number {
 	const layouts = layoutsOf(wizardId, design);
 	const size = layouts.sizes[design - 1]!;
-	const scale = Math.min(frame.width / size[0], frame.height / size[1]);
+	const scale = layouts.lettersStay ? 1 : Math.min(frame.width / size[0], frame.height / size[1]);
 	const ground = page.addShape('rectangle', frame);
 	ground.setFill(groundOf(layouts, design));
 	ground.setLine({ visible: false });
+	ground.wrap = 'none';
 	setDesignPart(session, ground.id, { tag: GROUND });
 	const shapes = layouts.designs[design - 1]!.map(rowOf).map((row) => {
-		const shape = draw(page, row.form === 'picture' ? { ...row, form: 'rectangle' } : row, placed(row, size, frame), scale);
-		if (row.form !== 'text') dress(shape, row, scale);
+		const shape = draw(session, page, row, placed(row, size, frame), scale);
+		if (row.form !== 'text') dress(session, shape, row, scale);
 		if (row.look.turn) shape.rotationDegrees = row.look.turn;
 		setDesignPart(session, shape.id, { tag: row.tag, instance: row.instance });
 		return shape;
 	});
 	const handle = group(session, [ground, ...shapes].map((shape) => shape.id));
-	setDesignObject(session, handle, { wizardId, options: optionsFor(layouts, design, [{ id: 0, value: 1 }]) });
+	setDesignObject(session, handle, { wizardId, options: optionsFor(layouts, design, [{ id: 0, value: 1 }, ...(layouts.beside ?? []).map(([id, value]) => ({ id, value }))]) });
 	return handle;
 }

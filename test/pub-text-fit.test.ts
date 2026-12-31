@@ -5,6 +5,7 @@ import { createPub, parsePub, UnsupportedOle2EditError, type PubDocument, type P
 import { PubSession } from '../src/pub/session.js';
 import { sizeBefore } from '../src/pub/text-fit.js';
 import { buildFit } from './fixtures/pub/build-fit-source.mjs';
+import { buildSizes, KINDS } from './fixtures/pub/build-sizes-source.mjs';
 
 const read = (name: string): Buffer => readFileSync(new URL(`./fixtures/pub/${name}`, import.meta.url));
 interface Shown {
@@ -54,7 +55,22 @@ describe('text that fits its frame', () => {
 			expect(Math.abs(size.fontSizePoints - said.sizes[0]!)).toBeLessThan(0.15);
 			if (Math.abs(size.fontSizePoints - said.sizes[0]!) < 0.05) same++;
 		}
-		expect([fitted, same]).toEqual([16, 13]);
+		expect([fitted, same]).toEqual([16, 16]);
+	});
+	it.each(KINDS)('gets the size of Publisher in boxes with %s', (kind) => {
+		const sizes = JSON.parse(read('sizes.expected.json').toString('utf8')) as Record<string, number>;
+		const boxes = shapes(buildSizes(createPub, kind));
+		const other = boxes.filter((shape) => shape.measureText(measure).fontSizePoints !== sizes[shape.name!]).map((shape) => shape.name);
+		// Where several sizes fill the frame, Publisher can stop at another one.
+		expect([boxes.length, other]).toEqual([16, { breaks: [], wrapped: ['wrapped 1'], columns: ['columns 7', 'columns 11'] }[kind]]);
+	});
+	it('keeps the size of text that no size fits', () => {
+		const shape = createPub().pages[0]!.addTextBox({ x: 0, y: 0, width: 200, height: 20 }, Array(40).fill('a').join('\r'));
+		shape.text!.format({ fontSizePoints: 24 });
+		shape.textFit = 'bestFit';
+		expect(shape.measureText(measure).fontSizePoints).toBe(24);
+		shape.textFit = 'shrink';
+		expect(shape.measureText(measure).fontSizePoints).toBe(9.6);
 	});
 	it('stores the shown size with the one before', () => {
 		const document = buildFit(createPub);

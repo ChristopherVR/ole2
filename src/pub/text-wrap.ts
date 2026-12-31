@@ -8,7 +8,7 @@ import { readLine } from '../ppt/edit/shape-format.js';
 import { objectOwner, objectType, PO } from './contents.js';
 import { pathOf } from './drawn-shapes.js';
 import { numberOf } from './fields.js';
-import { frameOf, pageTurn, shapeType, turnedPoint, type Rect } from './geometry.js';
+import { frameOf, pageTurn, shapeType, shownAngle, turnedPoint, type Rect } from './geometry.js';
 import { refusePub } from './refusal.js';
 import { isGroup, type PubSession, type ShapeRecord } from './session.js';
 import { readWrapDistances } from './shape-effects.js';
@@ -48,7 +48,7 @@ export function areaAround(across: number, width: number, height: number, obstac
 		width,
 		spans: (top, tall) => (Number.isFinite(top) ? parts(top, tall).filter((part) => wide(part) || part.right - part.left === width).map(({ left, right }) => ({ left: left - across, right: right - across })) : [{ left: 0, right: width }]),
 		// A line without room is left empty.
-		below: (top, tall) => (top < height ? top + tall : undefined),
+		below: (top, _tall, step) => (top < height ? top + step : undefined),
 	};
 }
 
@@ -61,6 +61,8 @@ const ROUND_STEPS = 360;
 const CURVE_STEPS = 32;
 /** Keeps the corner of a fold from reaching to infinity. */
 const LONGEST_CORNER = 32;
+/** Sides are level or upright when their ends are less than this far apart, in points. */
+const SLANT = 0.01;
 /** Groups in groups; owners in a damaged file could form a circle. */
 const MAX_DEPTH = 64;
 type Point = readonly [x: number, y: number];
@@ -85,7 +87,7 @@ function outlinesOf({ shape, unit }: ShapeRecord, frame: Rect): readonly Outline
 	if (type === TRIANGLE) return [[at([(getProp(shape, TOP) ?? 10800) / 21600, 0]), at([1, 1]), at([0, 1])]];
 	if (FORMS[type]) return [FORMS[type].map(at)];
 	const path = pathOf(shape, frame);
-	if (!path) return refusePub('Text around the outline of this form cannot be measured; use square wrapping');
+	if (!path) return refusePub('Text around the outline of this form cannot be measured; use square wrapping and no slant');
 	const outlines: Point[][] = [];
 	for (const command of path) {
 		if (command.type === 'move') outlines.push([[command.x, command.y]]);
@@ -157,8 +159,20 @@ function inFrontOf(session: PubSession, handle: number): ShapeRecord[] {
 	}
 	return found;
 }
-/** Shapes in front of a frame that its text runs around. Heights and widths count from (x, y) on the page, in points. */
-export function obstaclesOf(session: PubSession, handle: number, inner: { readonly x: number; readonly y: number; readonly width: number; readonly height: number }, vertical: boolean): Obstacle[] {
+/** Shapes in front of a frame that its text runs around. `inner` is the room for the text in the frame, in points. */
+export function obstaclesOf(session: PubSession, handle: number, inner: { readonly left: number; readonly top: number; readonly width: number; readonly height: number }, vertical: boolean): Obstacle[] {
+	const holder = session.shape(handle);
+	const around = frameOf(session, holder);
+	if (!around) return [];
+	const turned = pageTurn(session, holder);
+	// Letters are never mirrored; in a frame that is flipped upside down they stand on their heads.
+	const upright = { angle: -shownAngle(turned) - (turned.vertical ? 180 : 0), horizontal: false, vertical: false };
+	const center = { x: around.x + around.width / 2, y: around.y + around.height / 2 };
+	/** A place on the page, seen from the frame before it was turned. */
+	const seen = (x: number, y: number): Point => {
+		const back = turnedPoint(upright, { x: x - center.x, y: y - center.y });
+		return [(around.width / 2 + back.x) / EMU - inner.left, (around.height / 2 + back.y) / EMU - inner.top];
+	};
 	// Lines of vertical text run down the frame, the first one on its right side.
 	const [across, down] = vertical ? [inner.height, inner.width] : [inner.width, inner.height];
 	const found: Obstacle[] = [];
@@ -178,22 +192,27 @@ export function obstaclesOf(session: PubSession, handle: number, inner: { readon
 		const middle = { x: frame.x + frame.width / 2, y: frame.y + frame.height / 2 };
 		const place = ([x, y]: Point): Point => {
 			const moved = turnedPoint(turn, { x: x - middle.x, y: y - middle.y });
-			const [atX, atY] = [(middle.x + moved.x) / EMU - inner.x, (middle.y + moved.y) / EMU - inner.y];
+			const [atX, atY] = seen(middle.x + moved.x, middle.y + moved.y);
 			return vertical ? [atY, inner.width - atX] : [atX, atY];
 		};
 		const box = [[frame.x, frame.y], [frame.x + frame.width, frame.y], [frame.x + frame.width, frame.y + frame.height], [frame.x, frame.y + frame.height]].map((corner) => place(corner as unknown as Point));
-		const edge = (axis: 0 | 1, pick: (...values: number[]) => number): number => pick(...box.map((corner) => corner[axis]));
+		// Seen at a slant, the room of a round shape is smaller than that of its frame.
+		const [first, second] = [box[0]!, box[1]!];
+		const slanted = Math.min(Math.abs(first[0] - second[0]), Math.abs(first[1] - second[1])) > SLANT;
+		const outlines = follows || slanted ? outlinesOf(record, frame).map((outline) => outline.map(place)) : [];
+		const reach = !follows && slanted ? outlines.flat() : box;
+		const edge = (axis: 0 | 1, pick: (...values: number[]) => number): number => pick(...reach.map((corner) => corner[axis]));
 		const [left, right, top, bottom] = [edge(0, Math.min) - room.left - line, edge(0, Math.max) + room.right + line, edge(1, Math.min) - room.top - line, edge(1, Math.max) + room.bottom + line];
 		if (left >= across || right <= 0 || top >= down || bottom <= 0) continue;
 		if (!follows) {
 			found.push({ side, cover: (from, to) => (from < bottom && to > top ? { left, right } : undefined) });
 			continue;
 		}
-		const outlines = outlinesOf(record, frame).map((outline) => widened(outline.map(place), line));
+		const drawnOutlines = outlines.map((outline) => widened(outline, line));
 		found.push({
 			side,
 			cover: (from, to) => {
-				const part = widest(outlines, from, to);
+				const part = widest(drawnOutlines, from, to);
 				return part && { left: part.left - AUTOMATIC, right: part.right + AUTOMATIC };
 			},
 		});
