@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 400 300" font-family="Arial" font-size="18">
+  <path id="wave" d="M20 60C80 0 140 120 200 60S320 0 380 60" fill="none" stroke="#c0c8d0"/>
+  <text><textPath href="#wave">Letters that ride upon a wave</textPath></text>
+  <path id="ring" d="M40 190A50 50 0 1 1 140 190A50 50 0 1 1 40 190Z" fill="none" stroke="#c0c8d0"/>
+  <text fill="#a02040" font-family="Times New Roman" font-size="20"><textPath href="#ring" startOffset="8%">around the ring</textPath></text>
+  <path id="steps" d="M190 150h95v70h100" fill="none" stroke="#c0c8d0"/>
+  <text font-weight="bold" fill="#205080"><textPath href="#steps" startOffset="12">Up <tspan dy="-6" fill="#308040">and</tspan> round corners</textPath></text>
+  <text font-size="15" letter-spacing="2" text-anchor="middle"><textPath path="M190 270Q280 220 380 280" startOffset="50%">spaced in the middle</textPath></text>
+  <text font-size="14" x="20" y="290"><textPath path="M20 290L150 262" side="right">other side</textPath></text>
+</svg>

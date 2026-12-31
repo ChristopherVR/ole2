@@ -133,7 +133,7 @@ Checked with Word 16 unless another source is named.
 
 ### PPT export
 
-- **Picture formats** are `png`, `jpg`, `emf`, `wmf`, `dib`, `gif`, `tif` and `svg`. SVG files are stored as EMF. A metafile has no filters, blend modes or masks of several colours, so SVG files with these are refused, as are text along a path, vertical text, overlapping translucent parts in a translucent group, `foreignObject`, and the other cases in [SVG files](./ppt-export.md#svg-files). The error names the reason. Text keeps its letters and is drawn with the font of the reader, without kerning; animations and scripts are ignored.
+- **Picture formats** are `png`, `jpg`, `emf`, `wmf`, `dib`, `gif`, `tif` and `svg`. SVG files are stored as EMF. A metafile has no filters, blend modes or masks of several colours, so SVG files with these are refused, as are vertical text with upright letters, overlapping translucent parts in a translucent group, `foreignObject`, and the other cases in [SVG files](./ppt-export.md#svg-files). The error names the reason. Text keeps its letters and is drawn with the font of the reader, without kerning; animations and scripts are ignored.
 - **Media**: embedded sound is written as WAV. Movies and other sounds are linked, as the format cannot hold them.
 - **Encryption** uses RC4 CryptoAPI, the only scheme the PPT format has.
 - **Modern-only content**: ink and 3-D models have no binary record. Callers write a preview picture and can attach the OOXML as a `metroBlob`, so that PowerPoint 2007 and later open the native object. Charts are written as Excel objects and SmartArt with a drawn picture; both can carry the OOXML too. The OOXML itself comes from the caller.

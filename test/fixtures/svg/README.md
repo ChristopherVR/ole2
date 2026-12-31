@@ -1,6 +1,6 @@
 # SVG samples
 
-Twelve small drawings written for this repository, one for each group of
+Fifteen small drawings written for this repository, one for each group of
 features that `convertSvgToEmf` handles. The two bitmaps inside `image.svg` are
 drawn by a script. License: Apache-2.0, as the rest of the repository.
 

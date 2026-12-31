@@ -29,15 +29,17 @@ BLIPs are `png`, `jpg`, `emf`, `wmf` and `dib`. `preparePptDeck` (see below) tur
 
 `preparePptDeck` turns pictures given as `svg` into enhanced metafiles (EMF): shapes, lines and text stay sharp at any size, and every version of Office draws them. `convertSvgToEmf(svg, { loadImage })` is the same conversion as a function of its own; `loadImage` gives the files that the SVG file only names. DOC, XLS and PUB pictures, and pictures added to an existing PPT, take SVG files too.
 
-Converted are all basic shapes and paths, lines with dashes, caps, joins and markers, gradients, patterns, transforms, clip paths, masks of one colour, opacity, `use`, `symbol` and nested documents, text with its spacing, anchors and outline, pictures inside (PNG, JPEG, GIF, SVG), and style sheets with class, id, attribute and child selectors.
+Converted are all basic shapes and paths, lines with dashes, caps, joins and markers, gradients, patterns, transforms, clip paths (also the shapes of CSS: `circle()`, `ellipse()`, `inset()`, `polygon()`, `path()`), masks of one colour, opacity, `use`, `symbol` and nested documents, text with its spacing, anchors and outline, text along a path, vertical text whose letters lie on their side, pictures inside (PNG, JPEG, GIF, SVG), and style sheets with class, id, attribute, child and neighbour selectors, `:nth-child()` and `:not()`.
+
+Letters along a path are single letters in the metafile, each turned to the path. Their places need the widths of the font, so such text is refused in fonts whose widths this library does not have: it has those of Arial, Arial Black, Calibri, Cambria, Comic Sans MS, Courier New, Georgia, Impact, Segoe UI, Tahoma, Times New Roman, Trebuchet MS and Verdana, and of Aptos and Aptos Narrow except in italics. Vertical text needs the height of the letters, which is known for these fonts but Aptos and for a few more.
 
 Refused, with the reason in the error:
 
 - filters, blend modes, masks of several colours or with gradients, and overlapping translucent parts in a translucent group;
-- text along a path, vertical text, small capitals, a line above text, and a translucent or many-coloured outline of text;
-- clip paths that are CSS shapes, or whose parts are clipped themselves;
+- vertical text with upright letters (such as Chinese), turned letters or a line along it, or along a path, small capitals, a line above text, and a translucent or many-coloured outline of text;
+- clip paths whose parts are clipped themselves, and CSS shapes in the `view-box`;
 - `foreignObject`, video and references to other files;
-- lengths that depend on the window (`vw`, `lh`), the selectors `+`, `~` and `:nth-child`, and colour functions other than `rgb()` and `hsl()`;
+- lengths that depend on the window (`vw`, `lh`), selectors other than those above, and colour functions other than `rgb()` and `hsl()`;
 - damaged XML, sides above 100,000 pixels, more than 200,000 parts, and patterns that repeat more than 10,000 times.
 
 In a test with 2,097 published logos, 2,053 were converted. Compared with Chrome, one of them differed in more than 2 % of its pixels.

@@ -9,7 +9,7 @@
 import type { Anchor, Combine, EmfWriter, Font, Pen, Rgb } from './emf-writer.js';
 import { cornersOf, determinant, flattened, keepsShape, polygonOf, type Box, type Point, type Matrix, type Outline } from './geometry.js';
 import { drawGradient, isOpaque, type Gradient } from './gradient.js';
-import { strokeArea } from './stroke.js';
+import { mitres, strokeArea } from './stroke.js';
 
 export type Paint = { readonly rgb: Rgb; readonly alpha: number } | { readonly gradient: Gradient; readonly alpha: number } | { readonly tiles: readonly Item[]; readonly alpha: number };
 /** An area: an outline, what a pen covers along it, or the letters of a text. */
@@ -59,7 +59,11 @@ export function drawItems(writer: EmfWriter, items: readonly Item[], refuse: (wh
 				if (region.outlined) writer.strokeText(region.text, region.x, region.y, region.font, region.anchor, region.outlined, item.paint.rgb, region.advances);
 				else if (region.world && !(keepsShape(region.world) && determinant(region.world) > 0)) writer.fillText(region.text, region.x, region.y, region.font, region.anchor, item.paint.rgb, region.advances);
 				else writer.text(region.text, region.x, region.y, region.font, region.anchor, item.paint.rgb, region.advances, region.flow);
-			} else if (region.pen) writer.stroke(region.outline, region.pen, item.paint.rgb);
+			} else if (region.pen) {
+				writer.stroke(region.outline, region.pen, item.paint.rgb);
+				const corners = mitres(flattened(region.outline, 4 / writer.unit), region.pen);
+				if (corners.length) writer.fill(corners, false, item.paint.rgb);
+			}
 			else writer.fill(region.outline, region.evenOdd, item.paint.rgb);
 			writer.world();
 			return;

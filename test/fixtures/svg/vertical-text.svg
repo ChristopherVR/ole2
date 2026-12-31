@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300" viewBox="0 0 400 300" font-family="Arial" font-size="20">
+  <style>.v { writing-mode: vertical-rl } .old { writing-mode: tb }</style>
+  <path d="M30 0V300M100 0V300M170 0V300M240 0V300M310 0V300M0 150H400" stroke="#c0c8d0"/>
+  <text class="v" x="30" y="20">Turned to the side</text>
+  <text class="old" x="100" y="20" font-family="Times New Roman" fill="#a02040">Older form 1234</text>
+  <text class="v" x="170" y="150" text-anchor="middle" font-weight="bold">In the middle</text>
+  <text class="v" x="240" y="20" font-family="Verdana" font-size="16">Two <tspan fill="#205080" dx="12">colours</tspan></text>
+  <text class="v" x="310" y="280" text-anchor="end" letter-spacing="3" font-style="italic">spaced</text>
+  <text class="v" transform="rotate(8 370 30)" x="370" y="30" textLength="180">stretched</text>
+</svg>
