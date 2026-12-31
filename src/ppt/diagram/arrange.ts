@@ -37,11 +37,12 @@ function shrink(fits: (factor: number) => boolean): number {
 	return low;
 }
 /** Smallest factor up to a limit with which something fits, in five steps; the limit when nothing does. */
-function grow(limit: number, fits: (factor: number) => boolean, nearly?: (factor: number) => boolean, from = 1): number {
+function grow(limit: number, fits: (factor: number) => boolean, nearly?: (factor: number) => boolean, from = 1, isPart = false): number {
 	if (fits(from)) return from;
 	let [low, high] = [from, limit];
+	const growing = isPart ? from : 1;
 	if (limit === Infinity) {
-		for (high = 2; !fits(high); high *= 2) {
+		for (high = growing * 2; !fits(high); high *= 2) {
 			low = high;
 			if (high <= 1e4) continue;
 			if (!nearly) return high;
@@ -153,7 +154,10 @@ export class Arranger {
 			this.#size(this.root);
 			this.place(this.root, 1);
 			if (!this.#again) this.#connect();
-			if (!this.#again) return;
+			if (this.#again) continue;
+			// Columns that just fill the room at the least font can be too long for PowerPoint already.
+			for (const box of this.root.order) if (isColumn(box) && box.parent?.type === 'lin' && box.children[1] && (around(box.children)?.h ?? 0) > box.parent.h * 0.995 && box.children.every((item) => valueOf(item, 'primFontSz')! <= leastFont(item))) throw new Unlaid('Text is too long for the columns of the graphic');
+			return;
 		}
 		throw new Unlaid('Layout does not come to rest');
 	}
@@ -357,7 +361,7 @@ export class Arranger {
 			}
 			const kept = this.#widths.get(holder);
 			// A width that is enough for a text stays when the font becomes smaller later.
-			const by = !(before < limit) ? before : grow(limit, attempt, nearly, before);
+			const by = !(before < limit) ? before : grow(limit, attempt, nearly, before, type === 'h');
 			if (type === 'w' && value === Infinity && by > before && by * base > (box.parent?.w ?? Infinity) + near && valueOf(box, 'primFontSz')! > leastFont(box)) {
 				// It takes the whole width of what it is in when that is enough.
 				if (attempt(box.parent!.w / base)) return true;
@@ -487,6 +491,8 @@ export class Arranger {
 						attempt(by);
 						return fits(type);
 					}));
+					// Columns that have become narrower grow from the start again.
+					if (value === 0) for (const next of children) if (isColumn(next)) for (const item of next.children) (item.groups.get('h')?.grown ?? item.grown).delete('h');
 					good = inside();
 					if (this.#again) return false;
 				}
