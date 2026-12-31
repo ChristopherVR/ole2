@@ -253,7 +253,7 @@ export function levelNames(texts: readonly string[], look: TextLook, slot: numbe
 	// Flat charts keep only the length of labels in tall charts.
 	// Those that hang into the plot area may take half of the chart.
 	const half = Math.max(10, box.h * 0.5 - (scene || hanging ? 11 : 15));
-	const parts = upright.flatMap((text) => (hanging ? fold(text, half, look) : long <= (scene ? box.h * 0.45 : box.h < 315 ? 0 : box.h * 0.61) ? [text] : text.split(/\s+/)));
+	const parts = upright.flatMap((text) => (hanging ? fold(text, half, look) : long <= (scene ? box.h * 0.45 : box.h < 315 ? 0 : box.h * 0.55) ? [text] : text.split(/\s+/)));
 	const length = Math.min(half, Math.max(0, ...parts.map((part) => measure(part, look))));
 	const lines = upright.map((text) => (text ? fitLines(text, length, look, fits) : ['']));
 	const drawnLength = scene || hanging ? length : lines.flat().reduce((most, line) => Math.max(most, measure(line, look)), 0);

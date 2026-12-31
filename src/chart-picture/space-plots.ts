@@ -290,6 +290,12 @@ export function drawSpace(p: ChartPainter, outer: Box, group: XlsChartGroup, len
 		room[valuesLeft ? 'left' : 'right'] += titled(sideTitle);
 		if (turned && under && sideTitle) room.left = room.right = Math.max(room.left, room.right);
 		room.bottom += baseTitle ? titled(baseTitle) - (flat ? 0 : 9.5) : 0;
+		if (!valueLook.graph) {
+			// Names never take all of the chart.
+			const [across, up] = [Math.max(0, outer.w * 0.2 - (outer.w - room.left - room.right)), Math.max(0, outer.h * 0.2 - (outer.h - room.top - room.bottom))];
+			room[room.left > room.right ? 'left' : 'right'] -= across;
+			room[room.top > room.bottom ? 'top' : 'bottom'] -= up;
+		}
 		Object.assign(box, without(outer, room));
 	}
 	const manual = chart.plotArea.place;
