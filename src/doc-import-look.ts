@@ -78,6 +78,15 @@ function restyle(x: RichText, size: readonly Uint8Array[], look: (offset: number
 	x.runs = out.runs;
 }
 
+/** The look of the piece that holds a character; characters are asked for in their order. */
+function inTurn(pieces: readonly { readonly end: number; readonly grpprl: Uint8Array | undefined }[]): (offset: number) => Uint8Array | undefined {
+	let i = 0;
+	return (offset) => {
+		while (i < pieces.length && pieces[i]!.end <= offset) i++;
+		return pieces[i]?.grpprl;
+	};
+}
+
 /** Where the columns of a row begin and end. */
 const edges = (p: { readonly grpprl: Uint8Array }) => splitPrls(p.grpprl).filter((x) => x.opcode === 0xd608).map((x) => x.bytes.slice(4, 7 + 2 * x.bytes[4]!).join()).at(-1);
 
@@ -135,11 +144,7 @@ function likeBefore(old: readonly OldParagraph[], content: FieldContent, formats
 			looks.push({ end: piece.at + piece.length, grpprl });
 			word++;
 		}
-		let i = 0;
-		restyle(x, sizes(formats, like?.istd ?? istd), (offset) => {
-			while (i < looks.length && looks[i]!.end <= offset) i++;
-			return looks[i]?.grpprl;
-		});
+		restyle(x, sizes(formats, like?.istd ?? istd), inTurn(looks));
 		return like;
 	};
 	if (needsLine(content)) {
@@ -187,7 +192,7 @@ function likeBefore(old: readonly OldParagraph[], content: FieldContent, formats
 		if (like.place!.ends === 'row') return skip('unsupported-format');
 		cell++;
 		const looks = pieces(x.text).map((p, i) => ({ end: p.at + p.length, grpprl: like.looks[i] }));
-		restyle(x, sizes(formats, like.istd), (offset) => looks.find((p) => offset < p.end)?.grpprl);
+		restyle(x, sizes(formats, like.istd), inTurn(looks));
 		return formatted(x, like);
 	};
 	content.paragraphs = content.paragraphs.map((x) => {
