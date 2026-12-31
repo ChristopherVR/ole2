@@ -402,7 +402,10 @@ export function evaluateOwn(box: Box, root: Box, budget: Budget): void {
 				// A side that is at least a share of the other one makes that smaller, and does not grow itself.
 				if (operator === 'gte' && source === target && target !== box && factor > 0 && ((type === 'h' && refType === 'w') || (type === 'w' && refType === 'h'))) {
 					const side = target.values.get(type);
-					if (side !== undefined && side < value && target.values.has(refType)) target.values.set(refType, side / factor);
+					if (side !== undefined && target.values.has(refType)) {
+						if (!target.most.has(refType)) target.most.set(refType, new Map());
+						target.most.get(refType)!.set(line, side / factor);
+					}
 					continue;
 				}
 				const bounds = operator === 'gte' ? target.least : target.most;

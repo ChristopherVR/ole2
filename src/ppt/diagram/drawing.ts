@@ -69,7 +69,7 @@ export function drawGraphic({ data, layout, style, colors, theme, width, height 
 	const places = labels(tree);
 	const lookOf = (node: PresNode): Look => {
 		const place = places.get(node);
-		return looks.of(node.label, node.standard, place?.index ?? 0, place?.group.count ?? 1);
+		return looks.of(node.label, node.standard, place?.index ?? 0, Math.max(1, place?.group.count ?? 1));
 	};
 	const formats = formatsOf(data, tree);
 	return drawnShapes(root).map((shape, i) => {
@@ -80,9 +80,10 @@ export function drawGraphic({ data, layout, style, colors, theme, width, height 
 			const [fill, line, effects] = merged([look.fill, look.line, look.effects], own) as [XmlElement, XmlElement, XmlElement];
 			look = { ...look, fill, line, effects };
 		}
-		// A shape can show the text of another node, which keeps the colour that it has there.
+		// A shape can show the text of another node, which keeps the colour and the depth that it has there.
 		const owner = shape.text?.box.node;
-		return draw(shape, look, owner && owner !== shape.box.node && owner.label ? lookOf(owner).ink : look.ink, i);
+		const { ink, text } = owner && owner !== shape.box.node && owner.label ? lookOf(owner) : look;
+		return draw(shape, { ...look, text }, ink, i);
 	});
 }
 function pointsOf(start: Point): Point[] {
