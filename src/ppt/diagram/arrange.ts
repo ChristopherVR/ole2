@@ -969,7 +969,9 @@ export class Arranger {
 		}
 		if (turn < 4 && this.#isWhole(box)) {
 			// What stands out of the graphic is made smaller in that direction only.
-			const [x, y] = [this.width / extent.w, this.height / extent.h];
+			let [x, y] = [this.width / extent.w, this.height / extent.h];
+			// A graphic that keeps its proportions becomes smaller as a whole.
+			if (Number(box.param('ar', '0'))) x = y = Math.min(x, y);
 			if (x < 0.999 || y < 0.999) {
 				if (x < 0.999) for (const name of ['crossX', 'tightX'] as const) box[name] *= x;
 				if (y < 0.999) for (const name of ['crossY', 'tightY'] as const) box[name] *= y;
