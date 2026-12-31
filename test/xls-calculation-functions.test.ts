@@ -281,6 +281,25 @@ describe('exponential smoothing', () => {
 	});
 });
 
+describe('days, depreciation and distributions at their edges', () => {
+	it('equal Excel', () => {
+		const asked = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-dates-and-depreciation.json', import.meta.url), 'utf8')) as [formula: string, value: number | string][];
+		const { values, uncalculated } = results(asked.map(([formula]) => formula));
+		expect(uncalculated).toEqual([]);
+		const off = asked.filter(([, expected], i) => {
+			const value = values[i];
+			if (typeof expected === 'string' || typeof value !== 'number') return (value as { error?: string }).error !== expected;
+			return !(Math.abs(value - expected) <= 1e-9 * Math.abs(expected) + 1e-300);
+		});
+		expect(off).toEqual([]);
+	});
+	it('leaves CRITBINOM open where the last digit of a sum decides', () => {
+		const { values, uncalculated } = results(['CRITBINOM(3,0.5,0.5)', 'CRITBINOM(20,0.3,0.7)', 'BINOM.INV(12,0.25,0.95)']);
+		expect(uncalculated.map(({ row, reason }) => [row, reason])).toEqual([[0, 'undocumented-algorithm']]);
+		expect(values.slice(1)).toEqual([7, 6]);
+	});
+});
+
 const DIGITS = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-digits.json', import.meta.url), 'utf8')) as [formula: string, value: number][];
 describe('last digits', () => {
 	it('of WEIBULL and FISHERINV follow the steps of Excel', () => {

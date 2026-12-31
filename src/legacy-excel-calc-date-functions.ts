@@ -200,8 +200,10 @@ def('DATEDIF', 'nnt', (c, a, b, unit: string) => {
 		case 'ym':
 			return months % 12;
 		case 'yd': {
-			const year = to.month < from.month || (to.month === from.month && to.day < from.day) ? to.year - 1 : to.year;
-			return high - serialOf(c, year, from.month, from.day);
+			// Counted from the year of the first date, but days borrowed from February are those of the last one.
+			const next = to.month < from.month || (to.month === from.month && to.day < from.day);
+			if (to.month === 3 && to.day < from.day) return high - serialOf(c, to.year - (next ? 1 : 0), from.month, from.day);
+			return serialOf(c, from.year + (next ? 1 : 0), to.month, to.day) - low;
 		}
 		case 'md': {
 			if (to.day >= from.day) return to.day - from.day;

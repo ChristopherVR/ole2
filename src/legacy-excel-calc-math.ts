@@ -169,7 +169,10 @@ def('FLOOR.MATH', 'nn?n?', (_, x, step = 1, mode = 0) =>
 def('MROUND', 'aa', (_, x, step) => {
 	if (x === 0 || step === 0) return 0;
 	if (x * step < 0) throw E.NUM;
-	return finite(step * Math.floor(x / step + 0.5));
+	const parts = x / step;
+	const whole = Math.floor(parts);
+	// Excel forgives a half its last digits, but only as far as this.
+	return finite(step * (parts - whole >= 0.5 - 5e-15 ? whole + 1 : whole));
 });
 
 // Whole numbers.
