@@ -16,7 +16,7 @@ import { chain } from './doc-edit-text.js';
 import { skip } from './doc-field-format.js';
 import type { FormatImport } from './doc-import-formats.js';
 import { dress } from './doc-import-look.js';
-import type { FormatSwitch } from './doc-import-look.js';
+import type { FormatSwitch, OldParagraph } from './doc-import-look.js';
 import { importDrawings } from './doc-import-drawings.js';
 import { commentsIn, importComments, importNotes } from './doc-import-notes.js';
 import type { Companion } from './doc-import-notes.js';
@@ -55,8 +55,9 @@ export function rangeOf({ other, item }: ImportRequest): { start: number; end: n
 
 /** Content of the other document in the terms of this one, for a field in the paragraph `at`. */
 function convert(src: EditSource, request: ImportRequest, at: EditSource['paragraphs'][number]): Imported {
-	const { other } = request, { start, end } = rangeOf(request);
+	const { other } = request, range = rangeOf(request), { start } = range;
 	const from = new TextImport(src, other), story = src.ctx.storyOf(at.cpStart), main = story === 'main';
+	const end = main ? withComments(other, start, range.end) : range.end;
 	const outer = outerDepth(other, start, end);
 	// In a table Word gives an error. In other stories it keeps the character without a section.
 	if (depth(at) && sectionsIn(other, start, end).count) return skip('section-in-table');
@@ -80,6 +81,13 @@ function convert(src: EditSource, request: ImportRequest, at: EditSource['paragr
 	const bookmarks = other.bookmarks.filter((b) => b.cpStart >= start && b.cpEnd <= end).map((b) => ({ name: b.name, start: place(b.cpStart), end: place(b.cpEnd) }));
 	const { formats } = from;
 	return { content: { paragraphs, tail, pictures, placed: true, opening: true, line: formats.plain(at.style) }, formats, data: from.data, bookmarks, companions };
+}
+
+/** The mark of a comment stands after its text. When that ends with the range, Word takes the comment as well. */
+function withComments(other: EditSource, start: number, end: number): number {
+	let to = end;
+	for (let cp = end; other.ctx.text[cp] === '\u0005'; cp++) if (other.structure.comments.some((c) => c.refCp === cp && c.scope && c.scope.cpStart >= start && c.scope.cpEnd <= end)) to = cp + 1;
+	return to;
 }
 
 /** Tables around the range. Tables that begin or end inside must be whole. */
@@ -106,10 +114,10 @@ export function importedContent(src: EditSource, f: DocField, request: ImportReq
 	return { content, plain: !companions.length };
 }
 
-/** Put the text of the other document in place of the result. */
-export function writeImported(src: EditSource, f: DocField, request: ImportRequest): EditOutcome {
+/** Put the text of the other document in place of the result. `before` is the result that was there, when parts of it have gone. */
+export function writeImported(src: EditSource, f: DocField, request: ImportRequest, before?: readonly OldParagraph[]): EditOutcome {
 	const { content, formats, data, bookmarks, companions } = convert(src, request, paragraphAt(src, f.cpBegin));
-	dress(src, f, request.look, content, formats);
+	dress(src, f, request.look, content, formats, before);
 	// A bookmark from the beginning takes in the line before a table too.
 	const start = contentStart(f, content), first = (f.cpSeparator ?? f.cpEnd) + 1;
 	const items: Partial<Record<keyof ItemCounts, number>> = {};

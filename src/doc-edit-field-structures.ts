@@ -28,6 +28,7 @@ import { FieldValueError, skip } from './doc-field-format.js';
 import { clearResult } from './doc-import-clear.js';
 import { importedContent, writeImported } from './doc-import-content.js';
 import type { ImportRequest } from './doc-import-content.js';
+import { present } from './doc-import-look.js';
 import { languageCode } from './doc-index-order.js';
 import { listPlaces } from './doc-list-numbers.js';
 import type { DocField } from './doc-objects-types.js';
@@ -260,8 +261,9 @@ function importSteps(src: EditSource, field: DocField, start: number, request: I
 	const text = [...content.paragraphs.map((x) => x.text), content.tail.text].join(''), result = text.replaceAll(/\u0013[^\u0014\u0015]*\u0014?|\u0015/gu, '');
 	plain &&= !/[\u0001\u0007]/u.test(text) && content.paragraphs.every((x) => !x.nested);
 	if (plain && showsContent(src, field, content, (x) => x, true)) return { field, steps: [], bookmarks: [], result, unchanged: true };
-	const write = (s: EditSource) => writeImported(s, fieldAt(s, field.cpBegin), request);
-	const steps: Step[] = heldInResult(src, start, field.cpEnd) ? [(s) => clearResult(s, start, field.cpEnd), write] : [write];
+	const held = heldInResult(src, start, field.cpEnd) !== undefined, before = held && request.look === 'MERGEFORMAT' ? present(src, field) : undefined;
+	const write = (s: EditSource) => writeImported(s, fieldAt(s, field.cpBegin), request, before);
+	const steps: Step[] = held ? [(s) => clearResult(s, start, field.cpEnd), write] : [write];
 	// Notes, drawings and sections depend on the document around them, so try before anything is changed.
 	if (steps.length > 1 || !plain) {
 		try {

@@ -5,7 +5,7 @@
  *
  * @module doc-import-drawings
  */
-import { FTXBXS_SIZE, HOSTS, insertBoxTexts, readPlc, setTextId, SPA_SIZE, spidOf, textIdOf } from './doc-edit-boxes.js';
+import { emptyBox, FTXBXS_SIZE, HOSTS, insertBoxTexts, readPlc, setTextId, SPA_SIZE, spidOf, textIdOf } from './doc-edit-boxes.js';
 import type { BoxText, Host } from './doc-edit-boxes.js';
 import { DrawingEditor, DRAWINGS } from './doc-edit-drawing.js';
 import type { ArtNode } from './doc-edit-drawing.js';
@@ -84,8 +84,10 @@ export function importDrawings(from: TextImport, story: 'main' | 'headers', star
 			const copy = structuredClone(node);
 			for (const [was, is] of drawing.adopt(host.label, copy)) numbers.set(was, is);
 			for (const sp of shapesOf(copy)) {
-				const text = textIdOf(sp), at = texts.findIndex((t) => t.story === text >>> 16);
-				if (text) setTextId(sp, (first + at) * 0x10000 + (text & 0xffff));
+				const text = textIdOf(sp), at = texts.findIndex((t) => (t.only === undefined ? t.story === text >>> 16 : t.only === text));
+				if (!text) continue;
+				if (texts[at]?.only === undefined) setTextId(sp, (first + at) * 0x10000 + (text & 0xffff));
+				else setTextId(sp, (first + at) * 0x10000, null);
 			}
 			for (const o of operands(copy)) {
 				const value = o.view.getUint32(o.at, true);
@@ -135,19 +137,26 @@ interface ImportedBox extends BoxText {
 	readonly story: number;
 	readonly spid: number;
 	readonly pictures: number;
+	/** Text id of the one box this text is for, when others of its chain stay behind. */
+	readonly only?: number;
 }
 
-/** The texts the shapes show. Linked boxes must come along together. */
+/** The texts the shapes show. When some of several linked boxes stay behind, the others are empty and stand alone, as in Word. */
 function readTexts(from: TextImport, host: Host, shapes: readonly ArtNode[], source: DrawingEditor): ImportedBox[] {
 	const { other } = from, texts = readPlc(other, host.texts, FTXBXS_SIZE), base = other.ctx.extents[host.story as DocStoryId].start;
 	const wanted = new Set(shapes.map((sp) => textIdOf(sp) >>> 16).filter((story) => story)), numbers = new Set(shapes.map(spidOf));
-	if (source.shapes(host.label).some((sp) => wanted.has(textIdOf(sp) >>> 16) && !numbers.has(spidOf(sp)))) return skip('part-of-linked-boxes');
-	return [...wanted].map((story) => {
+	const parted = new Set(source.shapes(host.label).filter((sp) => !numbers.has(spidOf(sp))).map((sp) => textIdOf(sp) >>> 16));
+	return [...wanted].flatMap((story): ImportedBox[] => {
 		const entry = texts.data[story - 1], [start, end] = [texts.cps[story - 1], texts.cps[story]];
+		const none: ReadonlySet<number> = new Set();
+		if (parted.has(story) && end !== undefined) {
+			// Nothing is left of the text but its last mark.
+			const left = other.ctx.text.slice(base + end - 2, base + end) === '\r\r' ? from.story(base + end - 2, base + end, { known: none, dropped: none }) : undefined;
+			return shapes.filter((sp) => textIdOf(sp) >>> 16 === story).map((sp) => ({ story, spid: spidOf(sp), pictures: 0, only: textIdOf(sp), ...emptyBox(spidOf(sp)), ...left }));
+		}
 		const first = shapes.find((sp) => textIdOf(sp) === story * 0x10000);
 		if (!entry || story >= texts.data.length || start === undefined || end === undefined || !first) return skip('unsupported-content');
-		const none: ReadonlySet<number> = new Set();
-		return { story, spid: spidOf(first), entry, ...from.story(base + start, base + end, { known: none, dropped: none }) };
+		return [{ story, spid: spidOf(first), entry, ...from.story(base + start, base + end, { known: none, dropped: none }) }];
 	});
 }
 

@@ -170,7 +170,7 @@ function difference(from: Look, to: Look, fonts: ReadonlyMap<number, number>, le
 
 const EMPTY: Look = { prls: new Map(), tabs: new Map() };
 /** Bold, italic and the like: 0x81 stands for the opposite of the style under it. */
-const SWITCHES: ReadonlySet<number> = new Set([0x0835, 0x0836, 0x0837, 0x0838, 0x0839, 0x083a, 0x083b, 0x083c, 0x0854, 0x0858, 0x085c, 0x085d]);
+export const SWITCHES: ReadonlySet<number> = new Set([0x0835, 0x0836, 0x0837, 0x0838, 0x0839, 0x083a, 0x083b, 0x083c, 0x0854, 0x0858, 0x085c, 0x085d]);
 const NUMBERS: ReadonlySet<number> = new Set([LIST, LEVEL]);
 const valueOf = (bytes: Uint8Array | undefined): number => (bytes && bytes.length >= 4 ? viewOf(bytes).getUint16(2, true) : 0);
 
@@ -337,6 +337,11 @@ export class FormatImport {
 		const wanted = { prls: new Map(look(from).prls), tabs: new Map<number, number>() };
 		overlay(wanted, grpprl);
 		return difference(look(to), wanted, this.#defaults);
+	}
+
+	/** One property of the text of a paragraph style of this document, or undefined when it is as at first. */
+	property(istd: number, opcode: number): Uint8Array | undefined {
+		return this.#look(`new ${istd} character`, this.#own, istd, 'character', (own) => own).prls.get(opcode);
 	}
 
 	/** Character formatting that undoes what a style of this document sets, but for the language. Word gives it to the line before a table. */

@@ -33,7 +33,7 @@ export interface FieldContent {
 	/** The first paragraph brings its formatting for the text before the field too. */
 	readonly opening?: boolean;
 	/** Look of the mark of an empty line before a table. */
-	readonly line?: Uint8Array;
+	line?: Uint8Array;
 	/** Number of pictures, when not every `\u0001` stands for one. */
 	readonly pictures?: number;
 }
@@ -216,7 +216,7 @@ export function showsContent(src: EditSource, f: DocField, content: FieldContent
 }
 
 /** A table stands on a line of its own; in a cell that is so for tables inside it only. */
-const needsLine = ({ paragraphs: [first], placed }: FieldContent): boolean =>
+export const needsLine = ({ paragraphs: [first], placed }: FieldContent): boolean =>
 	first !== undefined && isTableText(first.grpprl) && (!placed || first.nested === true);
 
 /** Where the content begins once {@link writeContent} has put it into the field. */
