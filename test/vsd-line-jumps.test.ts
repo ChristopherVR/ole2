@@ -107,7 +107,7 @@ describe('VSD line jumps', () => {
 			const jumps = (lines: readonly string[]) => lines.join().match(/[am]/g)?.length ?? 0;
 			counts.lost += Number(jumps(after) < jumps(before));
 		}
-		expect(counts).toEqual({ right: 55, lost: 42, refused: 5 });
+		expect(counts).toEqual({ right: 56, lost: 43, refused: 4 });
 	}, 60_000);
 
 	it('stay in a line of which the arcs are not known when a connector under it is deleted', () => {

@@ -386,7 +386,7 @@ All of these were compared with Visio 16.
 - **Line jumps.** With other page settings for jumps, 550 drawings that were not used to find the rules had the lines of
   Visio, 457 of them with arcs or gaps, and so had 437 of them after one shape moved; none differed
   (`line-jumps.json`). Visio treats lines otherwise once a drawing was saved. In 118 drawings that it opened, one shape
-  was moved or deleted, or a connector deleted or added: 109 results were the same, 9 were refused
+  was moved or deleted, or a connector deleted or added: 110 results were the same, 8 were refused
   (`opened-line-jumps.json`).
   Of 320 more drawings with jumps of every form and order, not used to find the rules, 120 were saved and opened
   first. Then shapes and connectors were moved, added, deleted or put in front or behind. Of the drawings and
@@ -396,6 +396,12 @@ All of these were compared with Visio 16.
   other side. Of 660 new samples, a part of them turned, turned over, ellipses or diamonds, 293 were written and none
   differed from Visio (`glued-points.json`, `native-glued-points.vsd`). The others were refused, most of them because
   a line lies too close to another or the end at a whole shape is not known.
+- **Spacing, free ends and `ObjType`.** In 418 new samples a shape was moved, resized or deleted or its cell `ObjType`
+  was changed, most of them on pages with other spacing, beside other connectors or with an end that is not glued. 263 were
+  written and none differed from Visio; the others were refused. Visio opened two drawings with 183 connectors
+  that this package had written and showed the same paths (`native-led-anew.vsd`). Beside a shape that a connector leaves
+  to the right or upwards, other lines keep a little farther away only if the width or height of the shape does not get smaller in single precision;
+  earlier versions of this package did not know that and wrote some lines beside such a shape 1/64 inch off.
 - **Instances.** The record that finds the shapes of a master in an instance held a wrong place in files of earlier
   versions of this package. Now 23 instances of upgraded drawings, and the connectors and instances of new ones, follow a
   change of their size in Visio as Visio's own do; 8 of the 23 did before.

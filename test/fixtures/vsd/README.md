@@ -77,6 +77,10 @@ each case, among them shapes with a side that is an arc or part of an ellipse, a
 for each page the place to which Visio then moved the second shape, and the path before and after. `glued-points.json`
 holds 480 more such connectors in the form of the list, with the path in place of the move.
 
+`native-led-anew.vsd` was made by `generate-native-led-anew-fixture.ps1` from `native-led-anew-list.json`: 85 pages
+with other spacing of connectors, connectors beside each other, or an end that is not glued. `native-led-anew.json`
+holds the paths of all connectors before and after Visio moved, resized or deleted a shape or changed its cell `ObjType`.
+
 `native-point-routes.vsd` was made by `generate-native-point-routes-fixture.ps1` from
 `native-point-routes.txt`: 16 pages, each with two
 rectangles and a connector between points in the middle of their sides, for every pair of sides.

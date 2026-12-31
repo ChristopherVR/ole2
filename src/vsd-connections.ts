@@ -14,7 +14,6 @@ import { readVsdRecordLinks } from './vsd-records.js';
 import {
 	isHeedlessVsdStyle,
 	isRightAngledVsdStyle,
-	isUsualVsdSpacing,
 	vsdRoute,
 	vsdRouteRecords,
 	vsdRouteTouches,
@@ -24,9 +23,9 @@ import {
 	type VsdRouteTarget,
 } from './vsd-route.js';
 import type { VsdRouteSpacing } from './vsd-route-boxes.js';
-import { vsdObstacle, vsdPathBoxes } from './vsd-route-lanes.js';
+import { bareVsdSides, vsdObstacle, vsdPathBoxes, type VsdShapeBox } from './vsd-route-lanes.js';
 import { sideOfVsdDirection } from './vsd-route-points.js';
-import { staysWithoutVsdShape, vsdWakeOf, type VsdWake } from './vsd-route-wake.js';
+import { staysWithoutVsdShape, vsdWakeOf, type VsdLeavingReach, type VsdWake } from './vsd-route-wake.js';
 import {
 	hasJumpRoom,
 	isRightAngledVsdPath,
@@ -237,13 +236,24 @@ export function followVsdGlue(sheets: VsdPageSheets, shapeId: number, isNew = fa
 	const change: VsdAvoidedChange = isNew ? {} : {
 		before: avoidedVsdPlace(sheets, shapeId, true),
 		after: avoidedVsdPlace(sheets, shapeId, false),
+		reach: reachOf(sheets.get(shapeId)),
 	};
 	leadVsdConnectors(sheets, work, change, members);
 }
 
+/** How far a shape reached that moved or got another size. A turn was measured with the usual spacing only. */
+function reachOf(sheet: VsdSheet): VsdLeavingReach {
+	const { transform } = sheet.shape;
+	if (!transform) return 'unsure';
+	const isSame = (name: 'width' | 'height' | 'angle', cell: number): boolean =>
+		Math.abs(transform[name] - Number(sheet.read(cellAt(cell)))) < EPSILON;
+	if (!isSame('angle', 6)) return 'unsure';
+	return isSame('width', 2) && isSame('height', 3) ? 'half' : 'node';
+}
+
 /** Where a shape is that connectors avoid. */
 export interface VsdAvoidedPlace {
-	readonly box: VsdBox;
+	readonly box: VsdShapeBox;
 	/** Whether it is a shape of the page, and not a part of a group. */
 	readonly alone: boolean;
 }
@@ -252,6 +262,8 @@ export interface VsdAvoidedPlace {
 export interface VsdAvoidedChange {
 	readonly before?: VsdAvoidedPlace | undefined;
 	readonly after?: VsdAvoidedPlace | undefined;
+	/** How far around the shape its going away counts. */
+	readonly reach?: VsdLeavingReach;
 	/** Shapes that were not there when the drawing was read. */
 	readonly added?: ReadonlySet<number>;
 	/** Shapes that get their first connector now. */
@@ -287,10 +299,12 @@ export function leadVsdConnectors(
 	const near = nearConnectors(sheets, change, new Set([...members, ...moving]));
 	if (!work.length && !near.length) return;
 	const lines = vsdConnectorLines(sheets);
-	const still = lines.filter(({ id }) => !moving.has(id));
+	// Visio leads the glued ones first, and lifts those that it leads anew afterwards.
+	const lifted = new Set(near.map(({ sheet }) => sheet.shape.id));
+	const still = lines.filter(({ id }) => !moving.has(id) && !lifted.has(id));
 	const routes = work.map(({ sheet, glue }) => reroute(sheets, sheet, glue, lines, still, change));
 	const after: VsdConnectorLine[] = [
-		...still,
+		...lines.filter(({ id }) => !moving.has(id)),
 		...routes.filter(({ path }) => isRightAngledVsdPath(path))
 			.map(({ connectorId: id, ends, path }) => ({ id, ends, path, jumps: [] })),
 	];
@@ -300,7 +314,7 @@ export function leadVsdConnectors(
 	for (const { sheet, glue, path, wake } of near) {
 		const { id } = sheet.shape;
 		const plan = (among: readonly VsdConnectorLine[]): PlannedRoute => planVsdRoute(sheets, glue, id, false, among, now);
-		const next = glue.length === 2 && path ? plan(after) : undefined;
+		const next = path && glue.length ? planFreeEnd(glue, () => plan(after)) : undefined;
 		// Whether Visio leads it before or after the glued ones is not known, so both must give the same.
 		const settled = !work.length || !next || samePath(plan(lines).path, next.path);
 		// Led anew or not, such a connector keeps the path that it has.
@@ -309,7 +323,27 @@ export function leadVsdConnectors(
 		if (wake === 'wakes' && next && settled) routes.push(reroute(sheets, sheet, glue, lines, after, change));
 		else acceptVsdRoute(sheets, id, 'obstructed-connector');
 	}
+	// Where it is not known which are lifted, that must not matter.
+	const unsure = new Set(near.filter(({ wake }) => wake === 'unsure').map(({ sheet }) => sheet.shape.id));
+	if (unsure.size) {
+		const others = lines.filter(({ id }) => !moving.has(id) && (unsure.has(id) || !lifted.has(id)));
+		for (const [i, { sheet, glue }] of work.entries()) {
+			const other = planVsdRoute(sheets, glue, sheet.shape.id, false, others, now);
+			if (!samePath(other.path, routes[i]!.path)) acceptVsdRoute(sheets, sheet.shape.id, 'obstructed-connector');
+		}
+	}
 	placeVsdRoutes(sheets, routes, lines, led);
+}
+
+/** A plan for a connector that may have an end that is not glued; undefined where such a one is not known. */
+function planFreeEnd(glue: readonly VsdConnection[], plan: () => PlannedRoute): PlannedRoute | undefined {
+	if (glue.length === 2) return plan();
+	try {
+		return plan();
+	} catch (error) {
+		if (error instanceof VsdError) return undefined;
+		throw error;
+	}
 }
 
 interface NearConnector {
@@ -323,7 +357,7 @@ interface NearConnector {
 /** Connectors that Visio leads anew, or may lead anew, because of a shape that they avoid. */
 function nearConnectors(
 	sheets: VsdPageSheets,
-	{ before, after }: VsdAvoidedChange,
+	{ before, after, reach }: VsdAvoidedChange,
 	others: ReadonlySet<number>,
 ): NearConnector[] {
 	if (!before && !after) return [];
@@ -338,7 +372,7 @@ function nearConnectors(
 		if (isHeedlessVsdStyle(style)) return [];
 		const { toPage } = vsdPlaceOf(sheets, sheet, false);
 		const path = readVsdDrawnPath(sheet)?.path.map(({ x, y }) => toPage(x, y));
-		const wake = path ? vsdWakeOf(path, before?.box, after?.box, spacing) : 'unsure';
+		const wake = path ? vsdWakeOf(path, before?.box, after?.box, spacing, reach) : 'unsure';
 		if (wake === 'stays') return [];
 		const glue = readVsdGlue(sheet);
 		if (glue.length < 2 && path && before && staysWithoutVsdShape(path, glue.length, before.box, after?.box, spacing)) return [];
@@ -348,11 +382,15 @@ function nearConnectors(
 }
 
 /** Box around a shape on the page, now or as it was read. */
-function boxOf(sheets: VsdPageSheets, sheet: VsdSheet, stored: boolean): VsdBox {
+function boxOf(sheets: VsdPageSheets, sheet: VsdSheet, stored: boolean): VsdShapeBox {
 	const { width, height, toPage } = vsdPlaceOf(sheets, sheet, stored);
 	const corners = [toPage(0, 0), toPage(width, 0), toPage(0, height), toPage(width, height)];
 	const [xs, ys] = [corners.map(({ x }) => x), corners.map(({ y }) => y)];
-	return { left: Math.min(...xs), right: Math.max(...xs), bottom: Math.min(...ys), top: Math.max(...ys) };
+	const [origin, across, above] = corners as [VsdRoutePoint, VsdRoutePoint, VsdRoutePoint];
+	const isUpright = across.y === origin.y && above.x === origin.x && across.x > origin.x && above.y > origin.y;
+	const bare = bareVsdSides(width, height, isUpright);
+	const box = { left: Math.min(...xs), right: Math.max(...xs), bottom: Math.min(...ys), top: Math.max(...ys) };
+	return bare ? { ...box, bare } : box;
 }
 
 function sameValues(a: readonly number[], b: readonly number[]): boolean {
@@ -518,23 +556,27 @@ export function planVsdRoute(
 	/** Connectors of the page whose lines are known. */
 	lines: readonly VsdConnectorLine[] = [],
 	/** What is or was different from the drawing. */
-	{ gone, added, joined }: Pick<VsdAvoidedChange, 'added' | 'joined'> & { readonly gone?: VsdBox } = {},
+	{ gone, added, joined }: Pick<VsdAvoidedChange, 'added' | 'joined'> & { readonly gone?: VsdShapeBox } = {},
 ): PlannedRoute {
 	const begin = glue.find((item) => item.end === 'begin');
 	const end = glue.find((item) => item.end === 'end');
-	if (!begin || !end || begin.shapeId === end.shapeId) return refuseRoute();
-	const [from, to] = [begin, end].map((item) => targetOf(sheets, item, stored)) as [
-		VsdRouteTarget,
-		VsdRouteTarget,
-	];
+	if ((!begin && !end) || begin?.shapeId === end?.shapeId) return refuseRoute();
 	const own = connectorId === undefined ? 0 : numberCell(sheets, connectorId, 'ShapeRouteStyle');
 	const style = own || numberCell(sheets, 0, 'RouteStyle');
+	// Ends that are not glued were measured for right-angled lines to whole shapes.
+	const isSingle = !begin || !end;
+	if (isSingle && (!isRightAngledVsdStyle(style) || glue.some((item) => item.pointIndex !== undefined))) return refuseRoute();
+	const target = (item: VsdConnection | undefined, cell: number): VsdRouteTarget =>
+		item ? targetOf(sheets, item, stored) : freeTargetOf(sheets, connectorId, cell);
+	const [from, to] = [target(begin, 0), target(end, 2)];
+	if (isSingle && (from.pinned || to.pinned)) return refuseRoute();
+	const ends = glue.map(({ shapeId }) => shapeId);
 	const spacing = spacingOf(sheets);
-	const others = isRightAngledVsdStyle(style) && isUsualVsdSpacing(spacing)
+	const others = isRightAngledVsdStyle(style)
 		? lines.filter(({ id }) => id !== connectorId)
 		: [];
 	const paths = others.map(({ path }) => path);
-	const taken = new Set([begin, end].flatMap(({ shapeId }) => [shapeId, ...ownersOf(sheets, shapeId)]));
+	const taken = new Set(ends.flatMap((id) => [id, ...ownersOf(sheets, id)]));
 	const glued = gluedShapes(sheets, joined);
 	const obstacles = sheets.shapes.flatMap((shape) => {
 		if (taken.has(shape.id) || added?.has(shape.id) || shape.kind === 'guide') return [];
@@ -549,11 +591,21 @@ export function planVsdRoute(
 		vsdRoute(from, to, style, obstacles, spacing, items.flatMap(({ path }) => vsdPathBoxes(path)));
 	const route = among(others);
 	// How much room a line takes that leaves the same shape is not known.
-	const apart = others.filter(({ ends }) => !ends.includes(begin.shapeId) && !ends.includes(end.shapeId));
+	const apart = others.filter((line) => !line.ends.some((id) => ends.includes(id)));
 	const shared = apart.length < others.length && !samePath(route?.path, among(apart)?.path);
 	if (route?.known && !shared) return { path: route.path };
 	const reason: Reason = shared || route?.obstructed ? 'obstructed-connector' : 'glued-connector';
 	return { path: (route ?? vsdSimpleRoute(from, to)).path, reason };
+}
+
+/** The place of an end that is not glued. */
+function freeTargetOf(sheets: VsdPageSheets, connectorId: number | undefined, cell: number): VsdRouteTarget {
+	const sheet = connectorId === undefined ? refuseRoute() : sheets.get(connectorId);
+	if (parentOf(sheets, sheet)) return refuseRoute();
+	const at = { section: VSD_OBJECT_SECTION, row: VSD_ROW_ENDPOINTS };
+	const [x, y] = [Number(sheet.read({ ...at, cell })), Number(sheet.read({ ...at, cell: cell + 1 }))];
+	const box = { left: x, right: x, bottom: y, top: y };
+	return { box, outline: { corners: [] }, upright: true, group: false, exact: true, free: true };
 }
 
 function samePath(a: readonly VsdRoutePoint[] | undefined, b: readonly VsdRoutePoint[] | undefined): boolean {
@@ -713,6 +765,7 @@ function reroute(
 	const { formulas } = readVsdRecordLinks(ENDPOINTS, data(ENDPOINTS))!;
 	const glued = [0, 1, 2, 3].map((cell) => {
 		const formula = formulas.find((item) => item.cell === cell);
+		if (!glue.some(({ end }) => end === (cell < 2 ? 'begin' : 'end'))) return null;
 		return formula && gluePoint(formula.bytes) ? formula.bytes : undefined;
 	});
 
@@ -860,10 +913,9 @@ export function placeVsdRoutes(
 	const style = (id: number): number =>
 		(sheets.shapes.some((shape) => shape.id === id) && numberCell(sheets, id, 'ShapeRouteStyle')) ||
 		numberCell(sheets, 0, 'RouteStyle');
-	const known = isUsualVsdSpacing(spacingOf(sheets));
 	const before = new Map(lines.map((line) => [line.id, line]));
 	const isLine = ({ connectorId, points }: PlacedRoute): boolean =>
-		known && (points ? before.has(connectorId) : isRightAngledVsdStyle(style(connectorId)));
+		points ? before.has(connectorId) : isRightAngledVsdStyle(style(connectorId));
 	// Every line as it is from now on.
 	const after: VsdConnectorLine[] = [
 		...lines.filter(({ id }) => !routeOf.has(id)),

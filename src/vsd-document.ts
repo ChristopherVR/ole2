@@ -1,7 +1,7 @@
 /** Binary Visio v11 model: stored values, with formats resolved through masters and styles. */
 import type { VbaDocument } from './vba-document.js';
 import { vsdVba } from './vba-store-vsd.js';
-import { leadAfterVsdDeletion, leadAfterVsdReorder, leadAroundVsdShape, leadBeforeVsdConnector } from './vsd-route-events.js';
+import { leadAfterVsdDeletion, leadAfterVsdReorder, leadAroundVsdShape, leadBeforeVsdConnector, setVsdShapeFormula } from './vsd-route-events.js';
 import { deleteVsdShapeOrGuide, duplicateVsdShapeWithComments } from './vsd-shape-lifecycle.js';
 import { addVsdComment, deleteVsdComment, editVsdComment, readVsdComments, type VsdComment, type VsdCommentChanges, type VsdNewComment } from './vsd-comments.js';
 import { addVsdContainer, editVsdMember, isVsdContainer, moveVsdContainer, readVsdContainers, readVsdMembers, resizeVsdContainer, type VsdNewContainer } from './vsd-containers.js';
@@ -75,7 +75,7 @@ export class VsdShape {
  cell(name: string): VsdCell { return readVsdNamedCell(this.#source().sheets, this.id, name); }
  /** Give a cell a formula as Visio writes it in English, such as `Width*0.5`. Its result is calculated,
   * and so are the cells that read it. A formula that cannot be calculated needs a `result` to store. */
- setFormula(name: string, formula: string, result?: VsdFormulaResult): void { this.#edit(bytes => setVsdFormula(bytes, this.#pageId, this.id, name, formula, result), 'invalid-formula'); }
+ setFormula(name: string, formula: string, result?: VsdFormulaResult): void { this.#edit(bytes => setVsdShapeFormula(bytes, this.#pageId, this.id, name, formula, result), 'invalid-formula'); }
  /** Changed values become constants. Unchanged ones keep their formulas and may be recalculated,
   * so a new width also moves a local pin that is stored as `Width*0.5`. */
  set transform(value: VsdTransform) { this.#editTransform(value); }
