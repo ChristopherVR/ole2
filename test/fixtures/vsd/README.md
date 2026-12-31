@@ -85,7 +85,7 @@ holds the paths of all connectors before and after Visio moved, resized or delet
 `ObjType` is 0 or 1, some with a second line, and 12 with a line that has nearly no width or height. A shape moves or gets
 another size, and `native-unled-lines.json` holds the paths before and after.
 
-`led-point-shape.json` holds 700 connectors between a point on a side and a whole shape, and `led-points.json` 833 between two
+`led-point-shape.json` holds 843 connectors between a point on a side and a whole shape, 143 of them from inside that shape, and `led-points.json` 833 between two
 points, as `measure-led-routes.ps1` drew them: the page cells, the shapes, the path and the kind of the sample.
 `led-points-turned.json` holds 12 more between two points where earlier rules led the line another way than Visio (`turned`) and 175 that stay as they were (`kept`).
 `led-points-around.json` holds 293 where the line can go around either side of a shape that sticks out: 126 that 1.2.0 led wrongly (`around`) and others beside them (`near`).

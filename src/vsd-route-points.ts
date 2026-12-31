@@ -278,8 +278,22 @@ export function vsdPointBend(from: VsdGluedPoint, to: VsdBox): Point[] | undefin
 	return [point, { x: middle.x, y: point.y }, { x: middle.x, y: above ? to.bottom : to.top }];
 }
 
-/** The usual length of the line straight out of a side. */
-const LEAST_STUB = 0.1875;
+/** The usual `LineToNode`. */
+const BEYOND = 0.125;
+
+/** From a point inside a whole shape the connector goes out past the side ahead, along it to its middle and back. Where
+ * the two shapes share less than a tenth of their shorter sides on an axis Visio goes other ways. */
+function outAndBack({ box: own, point, side }: VsdSidePoint, box: VsdBox): Point[] | undefined {
+	const least = 0.1 * (shorterOf(own) + shorterOf(box)) - EPSILON;
+	if (Math.min(own.right - box.left, box.right - own.left, own.top - box.bottom, box.top - own.bottom) < least) return undefined;
+	const end = middleOf(box, side);
+	const axis = isUpright(side) ? 'x' : 'y';
+	if (near(point[axis], end[axis])) return [point, end];
+	const out = side === 'T' || side === 'R' ? BEYOND : -BEYOND;
+	return axis === 'x'
+		? [point, { x: point.x, y: end.y + out }, { x: end.x, y: end.y + out }, end]
+		: [point, { x: end.x + out, y: point.y }, { x: end.x + out, y: end.y }, end];
+}
 const isWithin = (box: VsdBox, { x, y }: Point): boolean =>
 	x > box.left + EPSILON && x < box.right - EPSILON && y > box.bottom + EPSILON && y < box.top - EPSILON;
 
@@ -290,6 +304,7 @@ const boxOf = ({ x, y }: Point): VsdBox => ({ left: x, right: x, bottom: y, top:
 export function vsdPointToShape(from: VsdGluedPoint, to: VsdBox, isBegin: boolean): Point[] | undefined {
 	const bend = vsdPointBend(from, to);
 	const side = from.side ?? edgeOf(from);
+	if (side && isWithin(to, from.point) && isOnSide(from, side)) return outAndBack({ ...from, side }, to);
 	if (bend || !side || !isOnSide(from, side)) return bend;
 	const end = { ...from, side };
 	// Where a connector from a shape without a size leaves straight out of the side, the shape itself does not matter.
@@ -298,8 +313,6 @@ export function vsdPointToShape(from: VsdGluedPoint, to: VsdBox, isBegin: boolea
 	const path = route && (isBegin ? [...route.path] : [...route.path].reverse());
 	if (path && isUpright(side) === near(path[0]!.x, path[1]!.x)) {
 		const step = isUpright(side) ? path[1]!.y - path[0]!.y : path[1]!.x - path[0]!.x;
-		// Out of the inside of the other shape Visio does not end at a side that is nearer than its lines keep away.
-		if (path.length <= 3 && isWithin(to, from.point) && Math.abs(step) < LEAST_STUB) return undefined;
 		if (path.length <= 3 && step > 0 === (side === 'T' || side === 'R')) return route.known ? path : undefined;
 	}
 	const other = vsdEndAtWhole(end, to, isBegin);

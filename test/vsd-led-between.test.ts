@@ -92,6 +92,7 @@ describe('VSD connectors between a point and a whole shape', () => {
 		['any', { right: 176, unknown: 74 }],
 		['facing', { right: 152, unknown: 98 }],
 		['close', { right: 129, unknown: 71 }],
+		['inside', { right: 136, unknown: 7 }],
 	])('%s: take the path of Visio, or are refused', (kind, expected) => {
 		expect(compare(samples.filter((sample) => sample[3] === kind))).toEqual(expected);
 	});
