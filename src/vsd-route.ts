@@ -23,7 +23,7 @@ import {
 import { vsdOverlapPath } from './vsd-route-overlap.js';
 import { vsdLanes, type VsdLineBox, type VsdRouteObstacle } from './vsd-route-lanes.js';
 import { vsdTurnRoute } from './vsd-route-turns.js';
-import { vsdPointDetour, vsdPointRoute, vsdPointToFree, vsdPointToShape, type VsdGluedPoint } from './vsd-route-points.js';
+import { isVsdPointOutside, vsdPointDetour, vsdPointPast, vsdPointRoute, vsdPointToFree, vsdPointToShape, type VsdGluedPoint } from './vsd-route-points.js';
 export type { VsdBox, VsdRoutePoint } from './vsd-route-boxes.js';
 type Point = VsdRoutePoint;
 
@@ -227,6 +227,11 @@ function isNear(parts: readonly VsdBox[], others: readonly VsdBox[]): boolean {
 	return others.some((box) => box.left < right && box.right > left && box.bottom < top && box.top > bottom);
 }
 
+function shortPointRoute(from: VsdGluedPoint, to: VsdGluedPoint): VsdRoutePoint[] | undefined {
+	const path = vsdPointRoute(from, to);
+	return path && (path.length <= 5 || !isVsdPointOutside(from) || !isVsdPointOutside(to)) ? path : undefined;
+}
+
 /** Route between two shapes; undefined where they overlap and no rule is known. `obstacles` are the
  * boxes of the shapes that Visio leads connectors around, `lines` those of the lines of connectors
  * that join other shapes. */
@@ -259,9 +264,12 @@ export function vsdRoute(
 	const reached = (gap: number, least: number): boolean => gap >= least - EPSILON;
 	if (from.at && to.at && isRightAngledVsdStyle(style)) {
 		const ends = [from.at.box, to.at.box];
-		const direct = usual ? vsdPointRoute(from.at, to.at) : undefined;
+		const detour = vsdPointDetour(from.at, to.at, obstacles, spacing);
+		// Past shapes that are not near, the path is the one without them. Of those with more corners `vsdPointDetour` knows more.
+		const direct = detour || !usual ? undefined
+			: (obstacles.length && vsdPointPast(from.at, to.at, spacing)) || shortPointRoute(from.at, to.at);
 		const isAlone = !!direct && !isNear([...boxesOf(direct), ...ends], obstacles);
-		const path = isAlone ? direct : (vsdPointDetour(from.at, to.at, obstacles, spacing) ?? direct);
+		const path = detour ?? direct;
 		if (path) {
 			const clear = (isAlone || path !== direct) && !isNear([...boxesOf(path), ...ends], lines);
 			return { path, known: clear, ...(clear ? {} : { obstructed: true }) };

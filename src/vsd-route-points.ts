@@ -10,7 +10,7 @@
  * its direction leads away from, or that it is close to, or else on the side with the shortest path. */
 import { vsdBoxRoute, type VsdBox, type VsdRoutePoint, type VsdRouteSpacing } from './vsd-route-boxes.js';
 import { vsdLoosePath } from './vsd-route-loose.js';
-import { vsdFewestCorners, vsdMazeRoute } from './vsd-route-maze.js';
+import { mayVsdPathChange, vsdFewestCorners, vsdMazeRoute } from './vsd-route-maze.js';
 
 type Point = VsdRoutePoint;
 
@@ -457,10 +457,23 @@ export function vsdPointDetour(from: VsdGluedPoint, to: VsdGluedPoint, obstacles
 	return vsdMazeRoute({ ...from, side: leave }, { ...to, side: enter }, obstacles, spacing);
 }
 
+/** The same past other shapes that are not near it. */
+export function vsdPointPast(from: VsdGluedPoint, to: VsdGluedPoint, spacing: VsdRouteSpacing): Point[] | undefined {
+	const [leave, enter] = [from.side ?? edgeOf(from), to.side ?? edgeOf(to)];
+	const path = vsdPointDetour(from, to, [], spacing);
+	return path && leave && enter && !mayVsdPathChange({ side: leave }, { side: enter }, path.length - 2) ? path : undefined;
+}
+
 /** Path from a point on the outline of a shape to an end that is not glued. */
 export function vsdPointToFree(from: VsdGluedPoint, end: Point, isBegin: boolean): Point[] | undefined {
 	const side = from.side ?? edgeOf(from);
 	return side && isOnSide(from, side) ? vsdLoosePath({ ...from, side }, end, isBegin) : undefined;
+}
+
+/** Whether a point lies on the side of its shape that the connector leaves. */
+export function isVsdPointOutside(at: VsdGluedPoint): boolean {
+	const side = at.side ?? edgeOf(at);
+	return !!side && isOnSide(at, side);
 }
 
 const isOnSide = ({ box, point }: VsdGluedPoint, side: VsdSide): boolean =>

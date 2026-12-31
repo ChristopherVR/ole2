@@ -50,6 +50,19 @@ function compare(samples: readonly Sample[]) {
 	return counts;
 }
 
+describe('VSD connectors between two points', () => {
+	const samples = read('led-points.json');
+	it.each([
+		['alone', { right: 223, unknown: 27 }],
+		['ties', { right: 265, unknown: 15 }],
+		['others', { right: 117, unknown: 33 }],
+		['spacing', { right: 81, unknown: 39 }],
+		['close', { right: 22, unknown: 11 }],
+	])('%s: take the path of Visio, or are refused', (kind, expected) => {
+		expect(compare(samples.filter((sample) => sample[3] === kind))).toEqual(expected);
+	});
+});
+
 describe('VSD connectors with other shapes in the way', () => {
 	it('take the widest gap, or are refused', () => {
 		expect(compare(read('shapes-between.json'))).toEqual({ right: 410, unknown: 30 });
@@ -59,7 +72,7 @@ describe('VSD connectors with other shapes in the way', () => {
 describe('VSD connectors with points, loose ends and shapes over each other', () => {
 	const samples = read('led-routes.json');
 	it.each([
-		['points', { right: 61, unknown: 29 }],
+		['points', { right: 69, unknown: 21 }],
 		['point and shape', { right: 26, unknown: 24 }],
 		['loose and shape', { right: 33, unknown: 7 }],
 		['loose and point', { right: 22, unknown: 8 }],
