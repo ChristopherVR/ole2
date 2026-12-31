@@ -22,6 +22,16 @@ const turn = (a: ClipPoint, b: ClipPoint, c: ClipPoint): number => (b.x - a.x) *
 const areaOf = (points: readonly ClipPoint[]): number =>
 	points.reduce((sum, { x, y }, i) => sum + x * points[(i + 1) % points.length]!.y - points[(i + 1) % points.length]!.x * y, 0) / 2;
 
+/** How often an outline goes around: a star that crosses itself does so more than once, and can still have the area of its hull. */
+function roundsOf(points: readonly ClipPoint[]): number {
+	const steps = points.map((point, i) => ({ x: points[(i + 1) % points.length]!.x - point.x, y: points[(i + 1) % points.length]!.y - point.y })).filter(({ x, y }) => x || y);
+	const turned = steps.reduce((sum, { x, y }, i) => {
+		const next = steps[(i + 1) % steps.length]!;
+		return sum + Math.atan2(x * next.y - y * next.x, x * next.x + y * next.y);
+	}, 0);
+	return Math.round(Math.abs(turned) / (2 * Math.PI));
+}
+
 /** The outline of a convex form without places that lie on its sides, or `undefined` for any other form. */
 export function convexOutline(points: readonly ClipPoint[]): ClipPoint[] | undefined {
 	const sorted = [...points].sort((a, b) => a.x - b.x || a.y - b.y);
@@ -35,7 +45,7 @@ export function convexOutline(points: readonly ClipPoint[]): ClipPoint[] | undef
 	};
 	const hull = [...chain(sorted), ...chain(sorted.reverse())];
 	const area = areaOf(hull);
-	return hull.length > 2 && Math.abs(areaOf(points)) >= area * (1 - NEAR) ? hull : undefined;
+	return hull.length > 2 && Math.abs(areaOf(points)) >= area * (1 - NEAR) && roundsOf(points) === 1 ? hull : undefined;
 }
 
 /** What lies on the inner side of a line. Every piece gets an outline of its own, so that nothing is left between them. */
