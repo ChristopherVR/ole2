@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { indexOrder, languageCode } from '../src/doc-index-order.js';
 import { fontKerning } from '../src/doc-font-kerning.js';
+import { estimatedWidth } from '../src/doc-edit-field-entries.js';
 import { fontWidth } from '../src/doc-font-widths.js';
 import { createDoc, DocDocument } from '../src/index.js';
 import { openEditSource } from '../src/doc-edit-source.js';
@@ -103,6 +104,34 @@ describe('Chinese characters in an index', () => {
 });
 
 describe('the width of numbers', () => {
+	// The tab stop Word 16 set behind each number: 240 twips after it.
+	it.each<[string, number, number, number, string, number]>([
+		['arial', 0, 0, 10.5, 'ц’Β.', 605],
+		['cambria', 0, 0, 18.5, 'Ґ—Я.', 1105],
+		['times new roman', 0, 0, 16.0, '„№ου.', 1086],
+		['bell mt', 0, 0, 22.5, '§.', 549],
+		['arial', 1, 1, 14.5, 'џρг.', 828],
+		['cambria', 0, 0, 20.5, 'уı.', 645],
+		['century', 1, 0, 13.5, 'Ыø«Ν.', 1064],
+		['goudy old style', 1, 0, 21.0, 'Æ–ø.', 1175],
+		['impact', 0, 1, 23.5, 'ÆнЭ.', 1162],
+		['lucida console', 1, 0, 16.0, '·«–.', 1012],
+		['rockwell', 1, 0, 11.5, '‘“.', 540],
+		['times new roman', 0, 0, 16.0, 'р’Т.', 782],
+		['segoe ui light', 1, 0, 23.5, 'иτ.', 833],
+		['lucida console', 0, 1, 14.5, 'ß’.', 764],
+		['goudy old style', 0, 1, 22.5, 'œ«”œ.', 1220],
+		['cambria', 0, 0, 16.5, 'CøD‘·.', 1053],
+		['Helvetica', 0, 0, 22.0, 'Wi-7', 1144], ['Times', 0, 0, 19.0, 'Mx.3', 1053],
+	])('knows the width of a number in %s %i %i %d: %s', (fontName, bold, italic, sizePt, text, at) => {
+		const font = { fontName, bold: bold === 1, italic: italic === 1, sizePt, kerning: false };
+		expect(fontWidth(text, fontName, font.bold, font.italic)).toBeDefined();
+		expect(Math.abs(estimatedWidth(text, font) + 240 - at)).toBeLessThan(1.1);
+	});
+	it('does not know letters a font does not have', () => {
+		expect([fontWidth('Ж', 'Bell MT', false, false), fontWidth('α', 'Rockwell', false, false), fontWidth('漢', 'Arial', false, false), fontWidth('A', 'SimSun', true, false), fontWidth('A', 'constructor', false, false)])
+			.toEqual([undefined, undefined, undefined, undefined, undefined]);
+	});
 	it('knows the widths of usual fonts', () => {
 		expect(fontWidth('1.1', 'Arial', false, false)).toBeCloseTo(1.39, 2);
 		expect(fontWidth('MM', 'Courier New', true, false)).toBeCloseTo(1.2, 2);
