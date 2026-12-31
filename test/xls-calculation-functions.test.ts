@@ -283,6 +283,27 @@ describe('exponential smoothing', () => {
 
 const DIGITS = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-digits.json', import.meta.url), 'utf8')) as [formula: string, value: number][];
 describe('last digits', () => {
+	it('of payments follow the steps of Excel, and rates it refuses are errors', () => {
+		const asked = JSON.parse(readFileSync(new URL('./fixtures/xls/workbook-payments.json', import.meta.url), 'utf8')) as [formula: string, value: number | string][];
+		const { values } = results(asked.map(([formula]) => formula));
+		const off: unknown[] = [];
+		let exact = 0;
+		asked.forEach(([formula, expected], i) => {
+			const value = values[i];
+			if (typeof expected === 'string') {
+				if ((value as { error?: string }).error !== expected) off.push([formula, expected, value]);
+				else exact++;
+			} else if (value === expected) exact++;
+			else {
+				// One digit of the engine's logarithm counts once for every period, and `fv` can cancel out.
+				const largest = Math.max(...formula.slice(0, -1).split(/[(,]/).slice(1).map((item) => Math.abs(Number(item))));
+				if (!(Math.abs((value as number) - expected) <= 1e-13 * Math.abs(expected) + 2e-16 * largest)) off.push([formula, expected, value]);
+			}
+		});
+		expect(off).toEqual([]);
+		// The exponential function and the logarithm of a JavaScript engine can differ in the last digit.
+		expect(exact / asked.length).toBeGreaterThan(0.9);
+	});
 	it('follow the steps of Excel', () => {
 		const { values } = results(DIGITS.map(([formula]) => formula));
 		const exact = new Map<string, number>();

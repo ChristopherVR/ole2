@@ -3,6 +3,7 @@
  *
  * @module legacy-excel-calc-finance
  */
+import { annuity, type Annuity } from './legacy-excel-calc-annuity.js';
 import { addMonths, dateOf, days360, serialOf, yearFraction, yearLength } from './legacy-excel-calc-date-functions.js';
 import { daysInMonth } from './legacy-excel-calc-dates.js';
 import { definer, type FunctionTable } from './legacy-excel-calc-define.js';
@@ -45,18 +46,16 @@ const growth = (rate: number, n: number): number => {
 };
 /** What a payment of 1 at the end of each period, or at the start, has grown to. */
 const grown = (rate: number, f: number, start: boolean): number => (start ? 1 + rate : 1) * ((f - 1) / rate);
-/** `1 - (1 + rate)^-n`, exact also for small rates. */
-const fallen = (rate: number, n: number): number => -Math.expm1(-n * Math.log1p(rate));
+/** The parts of a payment, for a rate other than 0. */
+function parts(rate: number, n: number, pv: number, fv: number, start: boolean): Annuity {
+	needs(rate > -1);
+	const found = annuity(rate, n, pv, fv, start);
+	needs(found.bounded);
+	return found;
+}
 function pmt(rate: number, n: number, pv: number, fv: number, start: boolean): number {
 	needs(n !== 0);
-	needs(rate !== -1);
-	if (rate === 0) return -(pv + fv) / n;
-	if (rate < -1) {
-		const f = growth(rate, n);
-		return finite((-rate * (pv * f + fv)) / ((start ? 1 + rate : 1) * (f - 1)));
-	}
-	const share = 1 / (1 - Math.exp(-n * Math.log1p(rate)));
-	return finite((-rate / (start ? 1 + rate : 1)) * ((pv + fv) * share - fv));
+	return rate === 0 ? -(pv + fv) / n : finite(parts(rate, n, pv, fv, start).payment);
 }
 function futureValue(rate: number, n: number, payment: number, pv: number, start: boolean): number {
 	if (rate === 0) return finite(-(pv + payment * n));
@@ -70,14 +69,8 @@ function presentValue(rate: number, n: number, payment: number, fv: number, star
 }
 function interest(rate: number, period: number, n: number, pv: number, fv: number, start: boolean): number {
 	needs(period >= 1 && period < n + 1 && n > 0);
-	const payment = pmt(rate, n, pv, fv, start);
-	if (start && period === 1) return 0;
-	if (rate > -1 && rate !== 0)
-		return finite((-rate * (((pv + fv) * fallen(rate, n - period + 1)) / fallen(rate, n) - fv)) / (start ? 1 + rate : 1));
-	const balance = start
-		? futureValue(rate, period - 2, payment, pv, true) - payment
-		: futureValue(rate, period - 1, payment, pv, false);
-	return finite(balance * rate);
+	if (rate === 0 || (start && period === 1)) return 0;
+	return finite(parts(rate, n, pv, fv, start).interest(period));
 }
 def('PMT', 'nnnn?n?', (_, rate, n, pv, fv = 0, type = 0) => pmt(rate, n, pv, fv, type !== 0));
 def('FV', 'nnnn?n?', (_, rate, n, payment, pv = 0, type = 0) => futureValue(rate, n, payment, pv, type !== 0));
@@ -88,17 +81,15 @@ def('NPER', 'nnnn?n?', (_, rate, payment, pv, fv = 0, type = 0) => {
 		needs(payment !== 0);
 		return finite(-(pv + fv) / payment);
 	}
-	const due = (payment * (type ? 1 + rate : 1)) / rate;
-	const part = (due - fv) / (due + pv);
+	const due = payment * (type ? 1 + rate : 1);
+	const part = (due - fv * rate) / (due + pv * rate);
 	needs(part > 0);
 	return finite(Math.log(part) / Math.log(1 + rate));
 });
 def('IPMT', 'nnnnn?n?', (_, rate, period, n, pv, fv = 0, type = 0) => interest(rate, period, n, pv, fv, type !== 0));
 def('PPMT', 'nnnnn?n?', (_, rate, period, n, pv, fv = 0, type = 0) => {
-	const paid = interest(rate, period, n, pv, fv, type !== 0);
-	if (type === 0 && rate > -1 && rate !== 0)
-		return finite(-(pv + fv) * (Math.exp(-(n - period + 1) * Math.log1p(rate)) / fallen(rate, n)) * rate);
-	return finite(pmt(rate, n, pv, fv, type !== 0) - paid);
+	needs(period >= 1 && period < n + 1 && n > 0);
+	return finite(rate === 0 ? pmt(rate, n, pv, fv, type !== 0) : parts(rate, n, pv, fv, type !== 0).principal(period));
 });
 def('ISPMT', 'nnnn', (_, rate, period, n, pv) => {
 	if (n === 0) throw E.DIV;
@@ -109,12 +100,9 @@ const cumulative = (name: string, principal: boolean): void =>
 		const [n, first, last] = [Math.trunc(periods), Math.ceil(from), Math.trunc(to)];
 		needs(rate > 0 && n > 0 && pv > 0 && first >= 1 && last >= first && last <= n && (type === 0 || type === 1));
 		if (last - first > 1e6) throw new XlsUncalculated('calculation-too-large');
-		const payment = pmt(rate, n, pv, 0, type === 1);
+		const payments = parts(rate, n, pv, 0, type === 1);
 		let total = 0;
-		for (let period = first; period <= last; period++) {
-			const part = interest(rate, period, n, pv, 0, type === 1);
-			total += principal ? payment - part : part;
-		}
+		for (let period = first; period <= last; period++) total += principal ? payments.principal(period) : payments.interest(period);
 		return finite(total);
 	});
 cumulative('CUMIPMT', false);
