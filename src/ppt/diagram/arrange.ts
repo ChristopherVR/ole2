@@ -90,6 +90,8 @@ export const turnsText = (box: Box): boolean => {
 	const kind = box.param('autoTxRot', 'upr');
 	return kind === 'none' || (kind === 'grav' && box.turn > 0 && box.turn < 360);
 };
+/** Whether a box is a head with a list below it that grow as far as their texts need. */
+const isColumn = (box: Box): boolean => box.type === 'composite' && box.node.rules.some(({ type, value, target }) => type === 'h' && value === Infinity && target.relation === 'self');
 /** Whether a box stands in a column, where its width takes no room from the others. */
 const isStacked = ({ parent }: Box): boolean => parent?.type === 'lin' && /^from[TB]$/.test(parent.param('linDir', 'fromL'));
 /** Size of a shape in a box of a size: what is turned is as large as the box can hold. */
@@ -284,7 +286,7 @@ export class Arranger {
 		const params = box.node.algorithm.params;
 		const share = (name: string, standard: number): number => Number(params.get(name) ?? standard) / 100;
 		const height = heightOf(box.paragraphs, { first: of('primFontSz'), below: of('secFontSz') }, frame.w - of('lMarg') - of('rMarg'), {
-			face: this.settings.face, lineShare: share('lnSpPar', 90), childShare: share('lnSpCh', 90), after: share('lnSpAfParP', 35), afterChild: share('lnSpAfChP', 15), breaks,
+			face: this.settings.face, lineShare: share('lnSpPar', 90), childShare: share('lnSpCh', 90), after: share('lnSpAfParP', 35), afterChild: share('lnSpAfChP', 15), breaks: breaks && box.parent && isColumn(box.parent) ? 'known' : breaks,
 		});
 		return height <= frame.h - of('tMarg') - of('bMarg') - 0.015;
 	}
@@ -536,7 +538,7 @@ export class Arranger {
 						const used = Math.max(next.inner?.[type] ?? 0, next.extent?.[type] ?? next[type]);
 						if (shape === 'each' && !next.inner && next.type === 'composite' && used > room * 1.001 && room !== Infinity) {
 							// PowerPoint lets the head of such a box cover its list then, by sizes that are not known.
-							if (type === 'h' && next.node.rules.some((rule) => rule.type === 'h' && rule.value === Infinity && rule.target.relation === 'self')) throw new Unlaid('Text is too long for the columns of the graphic');
+							if (type === 'h' && isColumn(next)) throw new Unlaid('Text is too long for the columns of the graphic');
 							next[type === 'w' ? 'crossX' : 'crossY'] *= by;
 						}
 					else if (used && room && room !== Infinity && (shape === 'each' || next.inner || used > room)) next[type === 'w' ? 'ownX' : 'ownY'] *= used / room;

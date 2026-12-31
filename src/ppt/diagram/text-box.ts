@@ -124,8 +124,8 @@ export interface TextRules {
 	/** Space after a paragraph, in parts of a line. */
 	readonly after: number;
 	readonly afterChild: number;
-	/** Whether words that are longer than a line are broken. */
-	readonly breaks?: boolean;
+	/** Whether words that are longer than a line are broken; `known` refuses them in lists. */
+	readonly breaks?: boolean | 'known';
 }
 /** Indent of a bullet, in points. */
 export const bulletIndent = (size: number): number => (size < 12 ? 4.5 : size < 16 ? 9 : size < 20 ? 13.5 : size < 28 ? 18 : 22.5);
@@ -180,7 +180,10 @@ export function heightOf(paragraphs: readonly Paragraph[], sizes: { readonly fir
 	let height = /^aptos/i.test(face) ? 0.0066 * ((paragraphs[0]?.level ? sizes.below : sizes.first) || 0) : 0;
 	paragraphs.forEach(({ text, level, size: own, bold, lines: spacing }, i) => {
 		const size = own ?? (level ? sizes.below : sizes.first);
-		const count = lineCount(text, room - level * (level ? bulletIndent(size) : 0), size, bold, face, breaks);
+		const wide = room - level * (level ? bulletIndent(size) : 0);
+		const count = lineCount(text, wide, size, bold, face, !!breaks);
+		// Where PowerPoint breaks a word behind a bullet is not known well enough.
+		if (breaks === 'known' && level && lineCount(text, wide, size, bold, face) === undefined) throw new Unlaid('Words in a list are too long for the columns of the graphic');
 		height += count === undefined ? Infinity : count * size * line * (spacing ?? (level ? childShare : lineShare));
 		if (i < paragraphs.length - 1) height += size * line * (level ? afterChild : after);
 	});
