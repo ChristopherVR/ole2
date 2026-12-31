@@ -195,7 +195,7 @@ describe('VSD connector routes', () => {
 		),
 	}));
 
-	const PART = 60;
+	const PART = 40;
 	const parts = Object.entries({ usual: samples, 'close, turned, curved, pinned or obstructed': close }).flatMap(([name, list]) => {
 		const known = list.filter((sample) => sample.path);
 		return Array.from({ length: Math.ceil(known.length / PART) }, (_, i) =>

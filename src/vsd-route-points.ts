@@ -343,12 +343,14 @@ function throughNearSide(from: VsdSidePoint, to: VsdBox, plain: readonly Point[]
 	const side: VsdSide = before.y > last.y ? 'T' : 'B';
 	const end = { box: to, point: middleOf(to, side), side };
 	const [way, around] = [vsdFewestCorners(end, from), vsdFewestCorners({ box: to, point: middleOf(to, from.side), side: from.side }, from)];
-	if (way?.corners !== 3 || around?.corners !== 2 || around.length < way.length + SHORTER) return undefined;
+	if (way?.corners !== 3 || around?.corners !== 2 || around.length < way.length + SURELY_SHORTER) return undefined;
 	return vsdMazeRoute(end, from, [])?.reverse();
 }
 
 /** How much shorter the way to the same side of the other shape must be than one to a side next to it. */
 const SHORTER = 0.1;
+/** The same for the near side: once Visio went around although that was 0.12 longer. */
+const SURELY_SHORTER = 0.16;
 /** The same for a connector that ends at the point. */
 const MUCH_SHORTER = 0.6;
 

@@ -52,6 +52,9 @@ const FACING = 0.1;
 const PENALTY = 0.25;
 /** Paths around both boxes whose lengths differ by less than this are as good as equal. */
 const CLOSE = 0.03;
+/** Centres that are nearer to each other than this along an axis are not surely on the side where they seem to be:
+ * Visio chose as if they lay on the other one at up to 0.07 inch. */
+const LEVEL = 0.125;
 const OPPOSITE: Readonly<Record<Side, Side>> = { up: 'down', down: 'up', left: 'right', right: 'left' };
 
 const mean = (a: number, b: number): number => (a + b) / 2;
@@ -96,13 +99,20 @@ function around(a: VsdBox, b: VsdBox, spacing: VsdRouteSpacing, dx: number, dy: 
 		level(Math.min(a.left, b.left) - offset('x'), a.left, b.left),
 		level(Math.max(a.right, b.right) + offset('x'), a.right, b.right),
 	];
-	const costs = paths.map((path, i) => {
-		const against = i < 2 ? dx < -EPSILON && dy > EPSILON : dx > EPSILON && dy < -EPSILON;
-		return lengthOf(path) + (against ? PENALTY : 0);
-	});
-	const least = Math.min(...costs);
-	const best = costs.findIndex((cost) => cost < least + 1e-6);
-	return { path: paths[best]!, known: costs.filter((cost) => cost < least + CLOSE).length === 1 };
+	const lengths = paths.map(lengthOf);
+	const choose = (x: number, y: number) => {
+		const costs = lengths.map((length, i) => {
+			const against = i < 2 ? x < -EPSILON && y > EPSILON : x > EPSILON && y < -EPSILON;
+			return length + (against ? PENALTY : 0);
+		});
+		const least = Math.min(...costs);
+		return { best: costs.findIndex((cost) => cost < least + 1e-6), isAlone: costs.filter((cost) => cost < least + CLOSE).length === 1 };
+	};
+	const { best, isAlone } = choose(dx, dy);
+	// `dx` and `dy` are double the distances of the centres.
+	const signs = (d: number): number[] => (Math.abs(d) < 2 * LEVEL ? [-1, 1] : [d]);
+	const isSure = signs(dx).every((x) => signs(dy).every((y) => choose(x, y).best === best));
+	return { path: paths[best]!, known: isAlone && isSure };
 }
 
 /** Which of two shapes have a connection point in the middle of each side, where lines then end. */

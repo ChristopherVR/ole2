@@ -144,7 +144,7 @@ export function vsdLanes(
 	obstacles: readonly VsdRouteObstacle[],
 	lines: readonly VsdLineBox[],
 	/** The two shapes that the connector joins. */
-	joined: readonly VsdBox[],
+	joined: readonly VsdRouteObstacle[],
 	{ avenueSize, lineToNode }: VsdRouteSpacing,
 ) {
 	const covers = (box: VsdBox): boolean => joined.some((end) =>
@@ -201,19 +201,26 @@ export function vsdLanes(
 		widest: (axis: 'x' | 'y', [low, high]: readonly [number, number], ends: readonly [number, number], bend?: VsdBend): VsdLane | undefined => {
 			// Only straight lines take any place.
 			const { parts, rooms, unsure, shapes } = between(low, high, ends, axis === 'x' ? upright : level, stubs[axis], !bend);
+			// Another connector may leave the shape where the line ends just beside this range. It seems to take room
+			// there too, but that was seen too seldom to be sure.
+			const [near, far] = axis === 'x' ? upright : level;
+			const [first, last] = [Math.min(...ends), Math.max(...ends)];
+			const isBeside = !!bend && !bend.isCut && joined.some((box) => box.leaving?.some(({ side, at }) => {
+				if (!within(at, first, last)) return false;
+				if (side === near) return box[near] > low + EPSILON && box[near] - stubs[axis] < high - EPSILON;
+				return side === far && box[far] < high - EPSILON && box[far] + stubs[axis] > low + EPSILON;
+			}));
+			const isDoubtful = unsure || isBeside;
 			// Beside the middle of the range, where another connector runs, straight lines take the right or lower place.
 			const side = bend ? (bend.towards > mean(low, high) ? 'higher' : 'lower') : shapes ? 'nearer' : axis === 'x' ? 'higher' : 'lower';
 			const found = widestLane(low, high, parts, bend?.accepts ?? (() => true), { side, isSure: !shapes && !bend?.isCut && (!!bend || parts.length < 2), nearFirst: !bend && !shapes });
-			if (found && found.width >= stubs[axis] + EQUAL) return unsure ? { ...found, known: false } : found;
-			// Only a narrow gap is left, or none. Then a line also runs in the room that a connector takes beside a shape.
-			const free = rooms.map(([from, to]): [number, number] => [Math.max(from, low), Math.min(to, high)]).filter(([from, to]) =>
+			if (found && found.width >= stubs[axis] + EQUAL) return isDoubtful ? { ...found, known: false } : found;
+			// Only a narrow gap is left, or none. Then some lines, not all, ran in the room that a connector takes
+			// beside a shape.
+			const free = rooms.map(([from, to]) => [Math.max(from, low), Math.min(to, high)] as const).find(([from, to]) =>
 				to - from > EPSILON && (!bend || bend.accepts(mean(from, to)) !== false));
-			if (!free.length) return found && unsure ? { ...found, known: false } : found;
-			const [[from, to], another] = free as [[number, number], [number, number]?];
-			const isSure = !unsure && !another && to - from > stubs[axis] - EPSILON && (!bend || bend.accepts(mean(from, to)) === true)
-				&& (!found || (found.known && found.width < to - from - EQUAL))
-				&& parts.filter((part) => part[0] < to - EPSILON && part[1] > from + EPSILON).length === 1;
-			return { at: mean(from, to), known: isSure };
+			if (free) return { at: mean(...free), known: false };
+			return found && isDoubtful ? { ...found, known: false } : found;
 		},
 		/** Whether a shape lies over one of the two. */
 		isCovered: obstacles.some(covers),
@@ -243,12 +250,15 @@ export function vsdObstacle(box: VsdShapeBox, paths: readonly (readonly VsdRoute
 	for (const path of paths) {
 		for (const [end, next] of [[path[0], path[1]], [path.at(-1), path.at(-2)]]) {
 			if (!end || !next || !within(end.x, box.left, box.right) || !within(end.y, box.bottom, box.top)) continue;
+			// A line that follows its shape can go back over it. Its side counts all the same.
+			const sideOf = (ahead: Side, behind: Side, at: number): Side | undefined =>
+				[ahead, behind].find((side) => Math.abs(at - box[side]) < EPSILON);
 			if (Math.abs(end.y - next.y) < EPSILON) {
-				const side = next.x > end.x ? 'right' : 'left';
-				if (Math.abs(end.x - box[side]) < EPSILON) leaving.push({ side, at: end.y });
+				const side = next.x > end.x ? sideOf('right', 'left', end.x) : sideOf('left', 'right', end.x);
+				if (side) leaving.push({ side, at: end.y });
 			} else if (Math.abs(end.x - next.x) < EPSILON) {
-				const side = next.y > end.y ? 'top' : 'bottom';
-				if (Math.abs(end.y - box[side]) < EPSILON) leaving.push({ side, at: end.x });
+				const side = next.y > end.y ? sideOf('top', 'bottom', end.y) : sideOf('bottom', 'top', end.y);
+				if (side) leaving.push({ side, at: end.x });
 			}
 		}
 	}

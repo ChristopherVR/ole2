@@ -59,12 +59,12 @@ describe('VSD connectors with other shapes in the way', () => {
 describe('VSD connectors with points, loose ends and shapes over each other', () => {
 	const samples = read('led-routes.json');
 	it.each([
-		['points', { right: 0, unknown: 0 }],
-		['point and shape', { right: 0, unknown: 0 }],
-		['loose and shape', { right: 0, unknown: 0 }],
-		['loose and point', { right: 0, unknown: 0 }],
-		['loose', { right: 0, unknown: 0 }],
-		['overlap', { right: 0, unknown: 0 }],
+		['points', { right: 61, unknown: 29 }],
+		['point and shape', { right: 26, unknown: 24 }],
+		['loose and shape', { right: 33, unknown: 7 }],
+		['loose and point', { right: 22, unknown: 8 }],
+		['loose', { right: 18, unknown: 12 }],
+		['overlap', { right: 25, unknown: 15 }],
 	])('%s: take the path of Visio, or are refused', (kind, expected) => {
 		expect(compare(samples.filter((sample) => sample[3] === kind))).toEqual(expected);
 	});

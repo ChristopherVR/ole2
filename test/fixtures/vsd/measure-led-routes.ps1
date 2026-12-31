@@ -25,7 +25,7 @@ try{
   foreach($axis in 'X','Y'){$usual["AvenueSize$axis"]='0.375 in';$usual["BlockSize$axis"]='0.25 in';$usual["LineToNode$axis"]='0.125 in'}
   # The first connector of a session is not routed.
   $first=$true
-  $rows=foreach($case in @($cases[0])+$cases){
+  $rows=foreach($case in (,$cases[0])+$cases){
     $cells=@{};foreach($item in $case[0].Split(' ',[StringSplitOptions]::RemoveEmptyEntries)){$name,$value=$item.Split('=');$cells[$name]=if($name -eq 'RouteStyle'){$value}else{"$value in"}}
     foreach($name in $usual.Keys){$page.PageSheet.CellsU($name).FormulaU=if($cells[$name]){$cells[$name]}else{$usual[$name]}}
     $points=@{};$n=0

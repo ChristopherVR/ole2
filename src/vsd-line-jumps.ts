@@ -23,9 +23,6 @@ const SAME = 2e-6;
 /** Nearer to a corner than half its width Visio leaves an arc out, and arcs that overlap become one. That close to
  * these limits it is not known. */
 const DOUBT = 0.001;
-/** Nearer to a corner, or to another one, Visio may leave out a jump that is no arc or has another size. */
-const CORNER_ROOM = 0.1;
-const JUMP_ROOM = 0.5;
 const MAX_JUMPS = 10_000;
 
 export interface VsdDrawnPath {
@@ -63,10 +60,11 @@ export interface VsdLineJump extends VsdRoutePoint {
 	readonly bow: -1 | 0 | 1;
 	/** The `LineJumpStyle` of a jump with straight sides. */
 	readonly sided?: number;
+	/** So close to the next one that Visio may draw both as one. */
+	readonly doubtful?: true;
 }
 
 type JumpForm = Pick<VsdLineJump, 'reach' | 'bow' | 'sided'>;
-const isUsualArc = ({ reach, bow, sided }: JumpForm): boolean => !!bow && !sided && Math.abs(reach - REACH) < 1e-4;
 
 /** Which lines of a page jump over others, and how. */
 export interface VsdJumpRule {
@@ -261,6 +259,24 @@ export interface VsdCrossedLine {
 const insideOf = (up: VsdBox, flat: VsdBox): number =>
 	Math.min(up.left - flat.left, flat.right - up.left, flat.bottom - up.bottom, up.top - flat.bottom);
 
+/** Jumps that overlap become one, from the start of the first to the end of the last. */
+function mergeJumps(arcs: readonly VsdLineJump[], upright: boolean): VsdLineJump[] {
+	const along = upright ? 'y' : 'x';
+	const merged: VsdLineJump[] = [];
+	for (const arc of [...arcs].sort((a, b) => a[along] - b[along])) {
+		const last = merged[merged.length - 1];
+		// The middle of the crossing before this one.
+		const gap = last ? arc[along] - (last[along] + last.reach) + arc.reach : Infinity;
+		const doubtful = Math.abs(gap - 2 * arc.reach) < DOUBT ? { doubtful: true } as const : {};
+		if (!last || gap >= 2 * arc.reach) merged.push({ ...arc, ...doubtful });
+		else {
+			const [from, to] = [last[along] - last.reach, arc[along] + arc.reach];
+			merged[merged.length - 1] = { ...last, ...doubtful, [along]: (from + to) / 2, reach: (to - from) / 2 };
+		}
+	}
+	return merged;
+}
+
 /** Places where a path jumps over others. */
 export function vsdJumps(
 	path: readonly VsdRoutePoint[],
@@ -273,34 +289,31 @@ export function vsdJumps(
 	return vsdPathBoxes(path).flatMap((box) => {
 		const [up, flat] = [isUpright(box), isLevel(box)];
 		if (up === flat || over === (up ? 'level' : 'upright')) return [];
-		const room = isUsualArc(up ? upright : level) ? REACH : 0;
-		return lines
-			.filter((line) => (up ? isLevel(line) : isUpright(line)) && (up ? insideOf(box, line) : insideOf(line, box)) > room)
-			.map((line) => (up
-				? { x: box.left, y: line.bottom, upright: true, ...upright }
-				: { x: line.left, y: box.bottom, upright: false, ...level }));
+		const form = up ? upright : level;
+		const jumps = lines
+			.filter((line) => (up ? isLevel(line) : isUpright(line)) && (up ? insideOf(box, line) : insideOf(line, box)) > form.reach)
+			.map((line) => ({ x: up ? box.left : line.left, y: up ? line.bottom : box.bottom, upright: up, ...form }));
+		return mergeJumps(jumps, up);
 	});
 }
 
-/** Whether two paths cross at a right angle, away from their corners. */
+/** Whether two paths cross at a right angle. */
 export const vsdPathsCross = (a: readonly VsdRoutePoint[], b: readonly VsdRoutePoint[]): boolean =>
 	(['level', 'upright'] as const).some((over) => {
-		const size = { reach: REACH, bow: 0 } as const;
+		const size = { reach: 0, bow: 0 } as const;
 		return vsdJumps(a, [{ path: b, inFront: false }], { over, level: size, upright: size }).length > 0;
 	});
 
-/** How much more room a jump needs than a usual one. */
-const sizeOf = (reach: number): number => Math.max(1, reach / REACH);
+/** Whether it is known which jumps of a line Visio draws as one. */
+export const hasJumpRoom = (jumps: readonly VsdLineJump[]): boolean => !jumps.some(({ doubtful }) => doubtful);
 
-/** Whether the arcs of a line are far enough apart for Visio to draw each of them. */
-export const hasJumpRoom = (jumps: readonly VsdLineJump[]): boolean =>
-	jumps.every((a, i) =>
-		jumps.every((b, k) => {
-			if (k <= i || a.upright !== b.upright) return true;
-			const [along, across] = a.upright ? (['y', 'x'] as const) : (['x', 'y'] as const);
-			const room = isUsualArc(a) ? 2 * REACH + DOUBT : JUMP_ROOM * sizeOf(a.reach);
-			return Math.abs(a[across] - b[across]) > EPSILON || Math.abs(a[along] - b[along]) >= room;
-		}));
+/** Whether a line has these arcs, each on its own or as part of a wider one. */
+export const areJumpsDrawn = (some: readonly VsdLineJump[], drawn: readonly VsdLineJump[]): boolean =>
+	some.every((item) => drawn.some((other) => {
+		const [along, across] = item.upright ? (['y', 'x'] as const) : (['x', 'y'] as const);
+		return item.upright === other.upright && item.bow === other.bow && item.sided === other.sided &&
+			Math.abs(item[across] - other[across]) < SAME && Math.abs(item[along] - other[along]) + item.reach < other.reach + SAME;
+	}));
 
 /** Whether all the arcs of a line are among others. */
 export const areJumpsAmong = (some: readonly VsdLineJump[], all: readonly VsdLineJump[]): boolean =>
@@ -319,11 +332,9 @@ export function vsdPathsConflict(
 	{ level, upright }: VsdJumpRule,
 ): boolean {
 	const lines = vsdPathBoxes(b);
-	const isUsual = isUsualArc(level) && isUsualArc(upright);
-	const room = CORNER_ROOM * sizeOf(Math.max(level.reach, upright.reach));
 	return vsdPathBoxes(a).some((one) => lines.some((other) => {
 		if (isUpright(one) === isUpright(other)) return false;
 		const inside = isUpright(one) ? insideOf(one, other) : insideOf(other, one);
-		return isUsual ? Math.abs(inside - REACH) < DOUBT : inside > -room && inside < room;
+		return [level, upright].some(({ reach }) => Math.abs(inside - reach) < DOUBT);
 	}));
 }

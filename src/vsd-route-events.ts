@@ -35,7 +35,8 @@ export function leadBeforeVsdConnector(input: Uint8Array, pageId: number, shapeI
 		if (shapeIds.some((id) => !sheets.shapes.some((shape) => shape.id === id))) return;
 		const joined = new Set(shapeIds);
 		const [after, beside] = shapeIds.map((id) => avoidedVsdPlace(sheets, id, false, joined));
-		leadVsdConnectors(sheets, [], { after, beside, joined });
+		const joining = shapeIds.filter((id) => !avoidedVsdPlace(sheets, id)).flatMap((id) => avoidedVsdPlace(sheets, id, false, joined) ?? []);
+		leadVsdConnectors(sheets, [], { after, beside, joined, joining });
 	});
 }
 

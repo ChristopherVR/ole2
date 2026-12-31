@@ -30,7 +30,7 @@ type Point = VsdRoutePoint;
 /** What a connector joins, in coordinates of the page. */
 export interface VsdRouteTarget {
 	/** Upright box around the shape as it is turned. */
-	readonly box: VsdBox;
+	readonly box: VsdRouteObstacle;
 	/** Corners of the outline, with the arcs that some sides are, or the centre and two conjugate half
 	 * axes of an ellipse. */
 	readonly outline:

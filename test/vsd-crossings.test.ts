@@ -45,7 +45,7 @@ describe('VSD connectors that cross', () => {
 			expect(actual.map((item) => item.length), line).toEqual(expected.map((item) => item.length));
 			actual.flat().forEach((value, k) => expect(value, line).toBeCloseTo(expected.flat()[k]!, 4));
 		});
-		expect([written, arcs]).toEqual([55, 20]);
+		expect([written, arcs]).toEqual([59, 24]);
 	});
 
 	it('draws an arc where a new connector crosses another', () => {

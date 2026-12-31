@@ -77,11 +77,14 @@ function repeat([cells, places, pairs, changes, results]: Case, isOpened: boolea
 
 describe('VSD line jumps of every form and by every order', () => {
 	it.each([
-		['drawn', { all: 64, some: 5, none: 1 }],
-		['opened', { all: 42, some: 3, none: 0 }],
-	] as const)('are what Visio 16 draws in drawings that were %s', (kind, counts) => {
+		['drawn', 0, { all: 23, some: 1, none: 0 }],
+		['drawn', 24, { all: 24, some: 0, none: 0 }],
+		['drawn', 48, { all: 21, some: 0, none: 1 }],
+		['opened', 0, { all: 23, some: 1, none: 0 }],
+		['opened', 24, { all: 20, some: 1, none: 0 }],
+	] as const)('are what Visio 16 draws in drawings that were %s, from %i', (kind, start, counts) => {
 		const actual = { all: 0, some: 0, none: 0 };
-		CASES[kind].forEach((item, i) => actual[repeat(item, kind === 'opened', `${kind} ${i}`)]++);
+		CASES[kind].slice(start, start + 24).forEach((item, i) => actual[repeat(item, kind === 'opened', `${kind} ${start + i}`)]++);
 		expect(actual).toEqual(counts);
 	}, 60_000);
 
