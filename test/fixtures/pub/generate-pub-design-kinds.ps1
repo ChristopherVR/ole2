@@ -45,7 +45,7 @@ try {
 		})
 		$document.Close()
 	}
-	$result | ConvertTo-Json -Depth 8 -Compress | Set-Content -Encoding utf8NoBOM (Join-Path $OutputDirectory 'design-kinds.expected.json')
+	"$($result | ConvertTo-Json -Depth 8 -Compress)`n" | Set-Content -NoNewline -Encoding utf8NoBOM (Join-Path $OutputDirectory 'design-kinds.expected.json')
 }
 finally {
 	if (-not $Application) { $app.Quit() }
